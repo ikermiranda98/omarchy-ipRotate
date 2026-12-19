@@ -13,12 +13,23 @@
 # Uso:
 #   omarchy-rotate.sh              prepara, comprueba y rota (pregunta por Chrome)
 #   omarchy-rotate.sh --status     resumen y diagnóstico (no cambia nada)
+#   omarchy-rotate.sh --on         enciende WARP y vuelve a poner el bloqueo
+#                                  IPv4 (sin rotar)
 #   omarchy-rotate.sh --off        apaga WARP y retira el bloqueo IPv4 (la
-#                                  preferencia de Chrome se conserva)
+#                                  preferencia de exclusiones se conserva)
 #   omarchy-rotate.sh --force      ignora el enfriamiento entre rotaciones
 #   omarchy-rotate.sh --v4         no bloquea IPv4 (si el v6 no te funciona)
 #   omarchy-rotate.sh --if-limited solo rota si opencode registró el límite de
 #                                  cuota después de la última rotación
+#   omarchy-rotate.sh --status --json   estado legible por la app (--fast evita
+#                                  sondear la red para refrescos locales)
+#   omarchy-rotate.sh --list-apps --json
+#                                  lista las apps visibles y si están excluidas
+#   omarchy-rotate.sh --exclude-app <id.desktop>
+#   omarchy-rotate.sh --include-app <id.desktop>
+#   omarchy-rotate.sh --toggle-app <id.desktop>
+#                                  excluye o devuelve una app a WARP en caliente
+#                                  (Chrome incluido)
 #   omarchy-rotate.sh --exclude-chrome | --chrome-out
 #                                  excluye Chrome de WARP/rotación en caliente y
 #                                  sale sin rotar
@@ -122,6 +133,16 @@ CHROME_STATE_FILE="$STATE_DIR/chrome-bypass"
 CHROME_DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 CHROME_PREWARM_DROPIN="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf"
 
+# Exclusión genérica de apps: cada app seleccionada usa un override de su
+# .desktop que la lanza mediante un wrapper de usuario dentro de la misma
+# chromebypass.slice. La infraestructura nft/unidades es compartida y solo se
+# apaga cuando no queda ninguna app excluida (Chrome incluido).
+APPS_STATE_FILE="$STATE_DIR/excluded-apps"
+APPS_DESKTOP_DIR="$CHROME_DESKTOP_DIR"
+APPS_BACKUP_DIR="$STATE_DIR/desktop-backup"
+APPS_WRAPPER="${WARP_APP_WRAPPER:-${XDG_DATA_HOME:-$HOME/.local/share}/warp-rotate/warp-bypass-launch}"
+APPS_DESKTOP_MARK="# Managed by omarchy-rotate: warp-bypass"
+
 say() { [[ "$QUIET" == "1" ]] && return 0; printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
@@ -184,13 +205,40 @@ usage() {
 
 MODE="rotate"
 IF_LIMITED=0
+JSON_OUT=0
+FAST=0
+APP_ID=""
 ARGS=("$@")
-for a in "$@"; do
+while (($#)); do
+    a="$1"
     case "$a" in
         --status) MODE="status" ;;
+        --status-json) MODE="status"; JSON_OUT=1 ;;
+        --list-apps | --list-apps-json)
+            MODE="list-apps"
+            [[ "$a" == "--list-apps-json" ]] && JSON_OUT=1
+            ;;
+        --json) JSON_OUT=1 ;;
+        --fast) FAST=1 ;;
+        --on) MODE="on" ;;
         --off) MODE="off" ;;
         --exclude-chrome | --chrome-out) MODE="chrome-on" ;;
         --include-chrome | --chrome-in) MODE="chrome-off" ;;
+        --exclude-app)
+            MODE="app-on"
+            (($# >= 2)) || die "falta el id .desktop para --exclude-app"
+            APP_ID="$2"; shift
+            ;;
+        --include-app)
+            MODE="app-off"
+            (($# >= 2)) || die "falta el id .desktop para --include-app"
+            APP_ID="$2"; shift
+            ;;
+        --toggle-app)
+            MODE="app-toggle"
+            (($# >= 2)) || die "falta el id .desktop para --toggle-app"
+            APP_ID="$2"; shift
+            ;;
         --force) FORCE=1 ;;
         --v4) FORCE_V6=0 ;;
         --if-limited) IF_LIMITED=1 ;;
@@ -200,6 +248,7 @@ for a in "$@"; do
         -h | --help) usage ;;
         *) die "opción desconocida: $a (usa --help)" ;;
     esac
+    shift
 done
 
 # Los ajustes numéricos se validan antes de usarlos: en bash, un valor raro
@@ -274,7 +323,10 @@ want_terminal_reexec() {
     [[ -t 0 && -t 1 ]] && return 1
     [[ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && return 1
     [[ "${WARP_ROTATE_NO_TTY:-0}" == "1" ]] && return 1
-    [[ "$MODE" == "status" || "$QUIET" == "1" ]] && return 1
+    case "$MODE" in
+        status | list-apps | chrome-on | chrome-off | app-on | app-off | app-toggle | on | off) return 1 ;;
+    esac
+    [[ "$QUIET" == "1" ]] && return 1
     return 0
 }
 
@@ -461,14 +513,27 @@ put_file() {
     return "$rc"
 }
 
+# Igual que sudo_can pero sin probar `sudo -n true`: para consultas de estado
+# repetidas (widget), sudo -n true no está en la regla NOPASSWD y cada intento
+# deja un "a password is required" en el log de sudo.
+sudo_nopasswd_can() {
+    [[ "$(id -u)" == "0" ]] && return 0
+    sudo -n -l "$@" >/dev/null 2>&1 || return 1
+    local bin want
+    bin="$(command -v "$1" 2>/dev/null)" || return 1
+    want="$bin${2:+ ${*:2}}"
+    [[ "$want" == *[\\,:=\(\)\*\[]* ]] && want="$bin"
+    sudo -n -l 2>/dev/null | grep -F 'NOPASSWD' | grep -qF -- "$want"
+}
+
 # nft list necesita root: como usuario siempre "falla" aunque la tabla exista.
 # 0 = existe, 1 = no existe, 2 = no se puede saber (sin sudo sin contraseña).
 nft_table_state() {
     command -v nft >/dev/null 2>&1 || return 1
     nft list table ip "$NFT_TABLE" >/dev/null 2>&1 && return 0
     [[ "$(id -u)" == "0" ]] && return 1
-    if sudo_can nft list table ip "$NFT_TABLE"; then
-        sudo -n nft list table ip "$NFT_TABLE" >/dev/null 2>&1 && return 0
+    sudo -n nft list table ip "$NFT_TABLE" >/dev/null 2>&1 && return 0
+    if sudo_nopasswd_can nft list table ip "$NFT_TABLE"; then
         return 1
     fi
     return 2
@@ -709,12 +774,26 @@ chrome_desktop_content() {
 }
 
 write_user_file() {
-    local path="$1" content="$2" tmp rc=0
+    local path="$1" content="$2" mode="${3:-644}" tmp rc=0
     same_content "$path" "$content" && return 0
     mkdir -p "$(dirname "$path")" || return 1
     tmp="$(mktemp "${path}.XXXXXX")" || return 1
     printf '%s\n' "$content" >"$tmp" || rc=1
-    if ((rc == 0)); then chmod 644 "$tmp" 2>/dev/null || rc=1; fi
+    if ((rc == 0)); then chmod "$mode" "$tmp" 2>/dev/null || rc=1; fi
+    if ((rc == 0)); then mv -f "$tmp" "$path" 2>/dev/null || rc=1; fi
+    if ((rc != 0)); then rm -f "$tmp"; return 1; fi
+    USER_FILE_CHANGED=1
+    return 0
+}
+
+# Restaura un archivo de usuario byte a byte (para devolver un .desktop
+# original que no terminaba en salto de línea, por ejemplo).
+write_user_raw() {
+    local path="$1" src="$2" mode="${3:-644}" tmp rc=0
+    mkdir -p "$(dirname "$path")" || return 1
+    tmp="$(mktemp "${path}.XXXXXX")" || return 1
+    cp -p "$src" "$tmp" 2>/dev/null || rc=1
+    if ((rc == 0)); then chmod "$mode" "$tmp" 2>/dev/null || rc=1; fi
     if ((rc == 0)); then mv -f "$tmp" "$path" 2>/dev/null || rc=1; fi
     if ((rc != 0)); then rm -f "$tmp"; return 1; fi
     USER_FILE_CHANGED=1
@@ -837,8 +916,8 @@ nft_chrome_table_state() {
     command -v nft >/dev/null 2>&1 || return 1
     nft list table inet "$CHROME_NFT_TABLE" >/dev/null 2>&1 && return 0
     [[ "$(id -u)" == "0" ]] && return 1
-    if sudo_can nft list table inet "$CHROME_NFT_TABLE"; then
-        sudo -n nft list table inet "$CHROME_NFT_TABLE" >/dev/null 2>&1 && return 0
+    sudo -n nft list table inet "$CHROME_NFT_TABLE" >/dev/null 2>&1 && return 0
+    if sudo_nopasswd_can nft list table inet "$CHROME_NFT_TABLE"; then
         return 1
     fi
     return 2
@@ -872,6 +951,8 @@ chrome_state_save() {
 chrome_desired_state() {
     if [[ -f "$CHROME_STATE_FILE" ]]; then
         chrome_state_saved
+    elif [[ -s "$APPS_STATE_FILE" ]] && grep -q '[^[:space:]]' "$APPS_STATE_FILE" 2>/dev/null; then
+        printf 'off\n'
     elif chrome_table_active; then
         printf 'on\n'
     else
@@ -931,97 +1012,136 @@ verify_chrome_slice() {
     return 1
 }
 
-# Mueve Chrome ya abierto (scope app-com.google.Chrome-<pid> en app.slice) a
-# una scope propia bajo chromebypass.slice, sin reconectar WARP. La scope
-# quedaría viva con tail hasta que salga el proceso principal de Chrome.
-CHROME_MIGRATED=0
-migrate_existing_chrome() {
-    [[ -x "$CHROME_REAL" ]] || return 0
-    local p exe cg base cgprocs newcg newprocs unit pid i attempt moved
-    local -A group_seen=() group_main=()
-    for p in /proc/[0-9]*; do
-        p="${p#/proc/}"
-        exe="$(readlink "/proc/$p/exe" 2>/dev/null || true)"
-        [[ "$exe" == /opt/google/chrome/chrome ]] || continue
-        cg="$(sed -n 's/^0:://p' "/proc/$p/cgroup" 2>/dev/null || true)"
-        [[ -n "$cg" ]] || continue
-        [[ "$cg" == *"/$CHROME_SLICE/"* ]] && continue
-        base="${cg##*/}"
-        [[ "$base" =~ ^app-com\.google\.Chrome-([0-9]+)\.scope$ ]] || continue
-        if [[ -z "${group_seen[$cg]:-}" ]]; then
-            group_seen[$cg]=1
-            group_main[$cg]="${BASH_REMATCH[1]}"
-        fi
+# ------------------------------------------- apps excluidas (cgroup + nft)
+
+json_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\t'/\\t}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\n'/\\n}"
+    printf '%s' "$s"
+}
+
+json_bool() {
+    [[ "$1" == "1" ]] && printf true || printf false
+}
+
+apps_excluded_list() {
+    [[ -r "$APPS_STATE_FILE" ]] || return 0
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line//$'\r'/}"
+        [[ -n "$line" ]] || continue
+        [[ "$line" == */* || "$line" == "." || "$line" == ".." ]] && continue
+        printf '%s\n' "$line"
+    done <"$APPS_STATE_FILE" | LC_ALL=C sort -u
+}
+
+apps_state_has() {
+    local id="$1" line
+    [[ -r "$APPS_STATE_FILE" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line//$'\r'/}"
+        [[ "$line" == "$id" ]] && return 0
+    done <"$APPS_STATE_FILE"
+    return 1
+}
+
+apps_set_list() {
+    local -a ids=("$@")
+    mkdir -p "$STATE_DIR" 2>/dev/null || return 1
+    local tmp
+    tmp="$(mktemp "$STATE_DIR/excluded-apps.XXXXXX")" || return 1
+    if ((${#ids[@]})); then
+        printf '%s\n' "${ids[@]}" | LC_ALL=C sort -u >"$tmp"
+    else
+        : >"$tmp"
+    fi
+    mv -f "$tmp" "$APPS_STATE_FILE" || { rm -f "$tmp"; return 1; }
+}
+
+apps_add() {
+    local id="$1" x
+    local -a ids=()
+    mapfile -t ids < <(apps_excluded_list)
+    for x in "${ids[@]}"; do
+        [[ "$x" == "$id" ]] && return 0
     done
-    ((${#group_seen[@]})) || return 0
-    for cg in "${!group_seen[@]}"; do
-        pid="${group_main[$cg]}"
-        [[ -r "/proc/$pid/cgroup" ]] || continue
-        unit="chrome-bypass-${pid}-$$"
-        systemd-run --user --scope --quiet --collect \
-            --slice="$CHROME_SLICE" --unit="$unit" \
-            -- /usr/bin/tail --pid="$pid" -f /dev/null 9>&- >/dev/null 2>&1 &
-        newcg=""
-        for ((i = 0; i < 30; i++)); do
-            newcg="$(systemctl --user show "$unit.scope" -p ControlGroup --value 2>/dev/null || true)"
-            [[ -n "$newcg" ]] && break
-            sleep 0.1
-        done
-        if [[ -z "$newcg" ]]; then
-            say "aviso: no pude crear scope para migrar Chrome (pid $pid)"
-            systemctl --user reset-failed "$unit.scope" >/dev/null 2>&1 || true
-            continue
-        fi
-        newprocs="/sys/fs/cgroup$newcg/cgroup.procs"
-        if [[ ! -w "$newprocs" ]]; then
-            say "aviso: no puedo migrar Chrome a $newcg"
-            continue
-        fi
-        cgprocs="/sys/fs/cgroup$cg/cgroup.procs"
-        moved=0
-        for ((attempt = 0; attempt < 4; attempt++)); do
-            [[ -r "$cgprocs" ]] || break
-            local -a pids=()
-            mapfile -t pids < <(cat "$cgprocs" 2>/dev/null || true)
-            ((${#pids[@]})) || break
-            if [[ -e "/proc/$pid" ]] && printf '%s\n' "$pid" >"$newprocs" 2>/dev/null; then
-                moved=1
-            fi
-            for p in "${pids[@]}"; do
-                [[ "$p" == "$pid" ]] && continue
-                [[ -e "/proc/$p" ]] || continue
-                if printf '%s\n' "$p" >"$newprocs" 2>/dev/null; then
-                    moved=1
-                fi
-            done
-            ((moved == 1)) || break
-            sleep 0.1
-        done
-        if ((moved == 0)); then
-            systemctl --user stop "$unit.scope" >/dev/null 2>&1 || true
-            continue
-        fi
-        CHROME_MIGRATED=1
+    ids+=("$id")
+    apps_set_list "${ids[@]}"
+}
+
+apps_remove() {
+    local id="$1" x
+    local -a ids=() out=()
+    mapfile -t ids < <(apps_excluded_list)
+    for x in "${ids[@]}"; do
+        [[ "$x" == "$id" ]] || out+=("$x")
     done
+    if ((${#ids[@]} != ${#out[@]})); then
+        apps_set_list "${out[@]}"
+    fi
+}
+
+bypass_any_app_excluded() {
+    [[ -n "$(apps_excluded_list)" ]]
+}
+
+bypass_desired_on() {
+    [[ "$(chrome_desired_state)" == "on" ]] || bypass_any_app_excluded
+}
+
+app_id_is_chrome() {
+    case "$1" in
+        google-chrome.desktop | com.google.Chrome.desktop) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+app_wrapper_content() {
+    cat <<'WRAP'
+#!/bin/sh
+# Generado por omarchy-rotate.sh. Lanza la app dentro de chromebypass.slice
+# para que la tabla nft chrome_bypass la excluya de WARP.
+[ "${1:-}" = "--" ] && shift
+[ "$#" -gt 0 ] || exit 2
+exec /usr/bin/systemd-run --user --scope --quiet --collect \
+  --slice=chromebypass.slice --unit="warp-bypass-$$" -- "$@"
+WRAP
+}
+
+ensure_app_wrapper() {
+    local content
+    content="$(app_wrapper_content)"
+    if ! same_content "$APPS_WRAPPER" "$content"; then
+        write_user_file "$APPS_WRAPPER" "$content" 755 || return 1
+    fi
+    [[ -x "$APPS_WRAPPER" ]] || chmod 755 "$APPS_WRAPPER" 2>/dev/null || return 1
     return 0
 }
 
-chrome_bypass_on() {
-    [[ -x "$CHROME_REAL" ]] || { say "Chrome no está instalado ($CHROME_REAL); nada que excluir"; return 0; }
-    command -v nft >/dev/null 2>&1 || { say "error: falta nftables; no puedo excluir Chrome"; return 1; }
-    local was=0 need_apply=0 saved st=0
-    saved="$(chrome_state_saved)"
+# ------------------------------------------------ maestro de la exclusión
+
+BYPASS_MASTER_APPLIED=0
+BYPASS_MASTER_STOPPED=0
+
+bypass_master_on() {
+    BYPASS_MASTER_APPLIED=0
+    command -v nft >/dev/null 2>&1 || { say "error: falta nftables; no puedo excluir apps de WARP"; return 1; }
+    local was=0 need_apply=0 st=0
     chrome_table_active && was=1 || true
-    ensure_chrome_launcher || { say "error: no pude instalar el lanzador de Chrome"; return 1; }
     ensure_chrome_policy_files || return 1
-    ensure_v4block_chrome_accept || { say "error: no pude actualizar el bloqueo IPv4 para Chrome"; return 1; }
+    ensure_v4block_chrome_accept || { say "error: no pude actualizar el bloqueo IPv4 para las apps excluidas"; return 1; }
     if ((was == 0 || CHROME_POLICY_CHANGED == 1)); then need_apply=1; fi
     systemctl is-enabled --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null || need_apply=1
     systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null || need_apply=1
     systemctl is-active --quiet "$CHROME_WATCH_UNIT" 2>/dev/null || need_apply=1
     if ((need_apply)); then
         sudo_run systemctl enable "$CHROME_BYPASS_UNIT" >/dev/null 2>&1 || { say "error: no pude habilitar $CHROME_BYPASS_UNIT"; return 1; }
-        sudo_run systemctl restart "$CHROME_BYPASS_UNIT" >/dev/null 2>&1 || { say "error: no pude cargar la tabla nft de Chrome"; return 1; }
+        sudo_run systemctl restart "$CHROME_BYPASS_UNIT" >/dev/null 2>&1 || { say "error: no pude cargar la tabla nft de exclusión"; return 1; }
+        BYPASS_MASTER_APPLIED=1
     fi
     nft_chrome_table_state || st=$?
     if ((st == 1)); then say "error: la tabla nft $CHROME_NFT_TABLE no se cargó"; return 1; fi
@@ -1029,32 +1149,12 @@ chrome_bypass_on() {
         say "error: $CHROME_BYPASS_UNIT no quedó activo"
         return 1
     fi
-    CHROME_MIGRATED=0
-    migrate_existing_chrome
-    if ((need_apply == 1 || CHROME_MIGRATED == 1)); then
-        restart_chrome_network
-        sleep 0.3
-        if [[ -n "$(chrome_pids_outside_slice || true)" ]]; then
-            migrate_existing_chrome
-        fi
-    fi
-    if ! verify_chrome_slice; then
-        if [[ "$saved" != "on" ]]; then
-            chrome_state_save on
-            log_event "chrome-bypass" "on"
-        fi
-        return 1
-    fi
-    if [[ "$saved" != "on" ]]; then
-        chrome_state_save on
-        log_event "chrome-bypass" "on"
-    fi
     return 0
 }
 
-chrome_bypass_off() {
-    local was=0 disabled=0 saved st=0
-    saved="$(chrome_state_saved)"
+bypass_master_off() {
+    BYPASS_MASTER_STOPPED=0
+    local was=0 disabled=0 st=0
     chrome_table_active && was=1 || true
     if systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null || systemctl is-enabled --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null; then
         sudo_run systemctl disable --now "$CHROME_BYPASS_UNIT" >/dev/null 2>&1 || true
@@ -1076,13 +1176,500 @@ chrome_bypass_off() {
         say "error: no pude retirar la tabla nft $CHROME_NFT_TABLE"
         return 1
     fi
-    if ((was == 1 || disabled == 1)); then
-        restart_chrome_network
-        sleep 0.2
+    if ((was == 1 || disabled == 1)); then BYPASS_MASTER_STOPPED=1; fi
+    return 0
+}
+
+# ------------------------------------------------- apps: .desktop y estado
+
+desktop_field() {
+    awk -v key="$2" '
+        BEGIN { sec = 0 }
+        /^\[/ { sec = ($0 == "[Desktop Entry]"); next }
+        sec {
+            sub(/\r$/, "")
+            if (index($0, key "=") == 1) { print substr($0, length(key) + 2); exit }
+        }
+    ' "$1" 2>/dev/null
+}
+
+app_is_our_override() {
+    local file="$1"
+    [[ -f "$file" ]] || return 1
+    local first=""
+    IFS= read -r first <"$file" || true
+    [[ "$first" == "$APPS_DESKTOP_MARK" ]]
+}
+
+app_original_desktop_file() {
+    local id="$1" dir data_dir
+    local backup="$APPS_BACKUP_DIR/$id.orig"
+    [[ -f "$backup" ]] && { printf '%s\n' "$backup"; return 0; }
+    local user="$APPS_DESKTOP_DIR/$id"
+    if [[ -f "$user" ]] && ! app_is_our_override "$user"; then
+        printf '%s\n' "$user"
+        return 0
     fi
-    if [[ "$saved" != "off" || "$was" == "1" || "$disabled" == "1" ]]; then
+    local -a dirs=()
+    IFS=':' read -ra data_dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for data_dir in "${data_dirs[@]}"; do
+        [[ -n "$data_dir" ]] && dirs+=("$data_dir/applications")
+    done
+    dirs+=("$HOME/.nix-profile/share/applications")
+    for dir in "${dirs[@]}"; do
+        if [[ -f "$dir/$id" ]]; then
+            printf '%s\n' "$dir/$id"
+            return 0
+        fi
+    done
+    return 1
+}
+
+desktop_wrap_content() {
+    local source="$1" wrapper_exec="$APPS_WRAPPER"
+    if [[ "$wrapper_exec" == *" "* || "$wrapper_exec" == *$'\t'* ]]; then
+        wrapper_exec="\"${wrapper_exec//\"/\\\"}\""
+    fi
+    printf '%s\n' "$APPS_DESKTOP_MARK"
+    awk -v prefix="Exec=$wrapper_exec -- " '
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            if (line ~ /^Exec=/ && index(line, prefix) != 1) {
+                print prefix substr(line, 6)
+            } else {
+                print line
+            }
+        }
+    ' "$source"
+}
+
+app_restore_desktop_original() {
+    local id="$1"
+    local user="$APPS_DESKTOP_DIR/$id"
+    local backup_orig="$APPS_BACKUP_DIR/$id.orig" backup_none="$APPS_BACKUP_DIR/$id.none"
+    if [[ -f "$backup_orig" ]]; then
+        write_user_raw "$user" "$backup_orig" 644 || return 1
+    elif [[ -f "$backup_none" ]]; then
+        if [[ -e "$user" ]]; then rm -f "$user"; USER_FILE_CHANGED=1; fi
+    else
+        if app_is_our_override "$user"; then rm -f "$user"; USER_FILE_CHANGED=1; fi
+    fi
+    rm -f "$backup_orig" "$backup_none"
+    return 0
+}
+
+# --- migración de procesos entre app.slice y chromebypass.slice
+
+APP_MATCH_NEEDLES=()
+
+app_needles() {
+    local id="$1" file exec_line tok resolved idx c quote token
+    APP_MATCH_NEEDLES=()
+    if app_id_is_chrome "$id"; then
+        APP_MATCH_NEEDLES=("/opt/google/chrome/chrome")
+        return 0
+    fi
+    file="$(app_original_desktop_file "$id" 2>/dev/null || true)"
+    [[ -n "$file" ]] || return 1
+    exec_line="$(desktop_field "$file" Exec)"
+    [[ -n "$exec_line" ]] || return 1
+    local -a tokens=()
+    token=""
+    quote=""
+    for ((idx = 0; idx < ${#exec_line}; idx++)); do
+        c="${exec_line:idx:1}"
+        if [[ -n "$quote" ]]; then
+            if [[ "$c" == "$quote" ]]; then
+                quote=""
+            elif [[ "$c" == "\\" && "$quote" == '"' ]] && ((idx + 1 < ${#exec_line})); then
+                idx=$((idx + 1))
+                token+="${exec_line:idx:1}"
+            else
+                token+="$c"
+            fi
+        else
+            case "$c" in
+                '"' | "'") quote="$c" ;;
+                ' ' | $'\t')
+                    if [[ -n "$token" ]]; then
+                        tokens+=("$token")
+                        token=""
+                    fi
+                    ;;
+                '\\')
+                    if ((idx + 1 < ${#exec_line})); then
+                        idx=$((idx + 1))
+                        token+="${exec_line:idx:1}"
+                    fi
+                    ;;
+                *) token+="$c" ;;
+            esac
+        fi
+    done
+    [[ -n "$token" ]] && tokens+=("$token")
+    idx=0
+    while ((idx < ${#tokens[@]})); do
+        tok="${tokens[idx]}"
+        if [[ "${tok##*/}" == "env" ]]; then
+            idx=$((idx + 1))
+            continue
+        fi
+        if [[ "$tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            idx=$((idx + 1))
+            continue
+        fi
+        break
+    done
+    ((idx < ${#tokens[@]})) || return 1
+    tok="${tokens[idx]}"
+    [[ "$tok" == %* ]] && return 1
+    case "${tok##*/}" in
+        sh | bash | dash | zsh | fish | python | python3 | node | bun | perl | ruby) return 1 ;;
+    esac
+    resolved="$(command -v -- "$tok" 2>/dev/null || true)"
+    [[ -n "$resolved" ]] && APP_MATCH_NEEDLES+=("$resolved")
+    APP_MATCH_NEEDLES+=("$tok")
+    if [[ "${tok##*/}" == "flatpak" ]] && ((idx + 2 < ${#tokens[@]})); then
+        APP_MATCH_NEEDLES+=("${tokens[idx + 2]}")
+    fi
+    ((${#APP_MATCH_NEEDLES[@]} > 0))
+}
+
+pid_cgroup() {
+    sed -n 's/^0:://p' "/proc/$1/cgroup" 2>/dev/null || true
+}
+
+pid_matches_app() {
+    local id="$1" pid="$2" exe needle arg n
+    exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+    [[ -n "$exe" ]] || return 1
+    for needle in "${APP_MATCH_NEEDLES[@]}"; do
+        [[ -n "$needle" ]] || continue
+        if [[ "$exe" == "$needle" || "${exe##*/}" == "${needle##*/}" ]]; then
+            return 0
+        fi
+    done
+    n=0
+    while IFS= read -r -d '' arg; do
+        ((n++)) || true
+        ((n > 3)) && break
+        for needle in "${APP_MATCH_NEEDLES[@]}"; do
+            [[ -n "$needle" ]] || continue
+            if [[ "$arg" == "$needle" || "${arg##*/}" == "${needle##*/}" ]]; then
+                return 0
+            fi
+        done
+    done <"/proc/$pid/cmdline" 2>/dev/null || true
+    return 1
+}
+
+sanitize_unit_part() {
+    printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-48
+}
+
+# Mueve los procesos de una app entre app.slice y chromebypass.slice sin
+# cerrarla. Cada árbol de procesos se lleva a una scope con un tail que la
+# mantiene viva hasta que sale su proceso raíz.
+#   $1 id de app   $2 "in" (a chromebypass) | "out" (de vuelta a app-graphical)
+APP_MIGRATED=0
+APP_RESTORED=0
+APP_REOPEN=0
+migrate_app_pids() {
+    local id="$1" direction="$2"
+    APP_MIGRATED=0
+    APP_RESTORED=0
+    APP_REOPEN=0
+    app_needles "$id" || return 0
+    local uid; uid="$(id -u)"
+    local -A ppids=() children=() cgroups=() side=() self_anc=()
+    local d p line rest state ppid cg
+    p="$$"
+    while [[ -n "$p" && "$p" != "0" && "$p" != "1" ]]; do
+        self_anc[$p]=1
+        line="$(cat "/proc/$p/stat" 2>/dev/null || true)"
+        [[ -n "$line" ]] || break
+        rest="${line##*) }"
+        rest="${rest#* }"
+        p="${rest%% *}"
+    done
+    for d in /proc/[0-9]*; do
+        p="${d#/proc/}"
+        [[ "$p" =~ ^[0-9]+$ ]] || continue
+        line="$(cat "$d/stat" 2>/dev/null || true)"
+        [[ -n "$line" ]] || continue
+        rest="${line##*) }"
+        rest="${rest#* }"
+        ppid="${rest%% *}"
+        ppids[$p]="$ppid"
+        children[$ppid]="${children[$ppid]:-} $p"
+    done
+    for d in /proc/[0-9]*; do
+        p="${d#/proc/}"
+        [[ "$p" =~ ^[0-9]+$ ]] || continue
+        [[ -z "${self_anc[$p]:-}" ]] || continue
+        cg="$(pid_cgroup "$p")"
+        [[ -n "$cg" ]] || continue
+        [[ "$cg" == *"/user@${uid}.service/"* ]] || continue
+        cgroups[$p]="$cg"
+        [[ "$(stat -c %u "$d" 2>/dev/null || echo 0)" == "$uid" ]] || continue
+        if pid_matches_app "$id" "$p"; then
+            if [[ "$direction" == "in" ]]; then
+                [[ "$cg" == *"/$CHROME_SLICE/"* ]] || side[$p]=1
+            else
+                [[ "$cg" == *"/$CHROME_SLICE/"* ]] && side[$p]=1
+            fi
+        fi
+    done
+    local -a roots=()
+    for p in "${!side[@]}"; do
+        ppid="${ppids[$p]:-0}"
+        if [[ -z "${side[$ppid]:-}" ]]; then roots+=("$p"); fi
+    done
+    ((${#roots[@]})) || return 0
+    local root c idx qpid target_slice unit newcg newprocs moved_count=0 n=0 roots_failed=0
+    local -a queue=() move_pids=()
+    for root in "${roots[@]}"; do
+        [[ -e "/proc/$root" ]] || continue
+        if [[ "$direction" == "in" ]]; then target_slice="$CHROME_SLICE"; else target_slice="app-graphical.slice"; fi
+        n=$((n + 1))
+        if [[ "$direction" == "in" ]]; then
+            unit="warp-bypass-mig-$(sanitize_unit_part "$id")-${root}-$$-${n}"
+        else
+            unit="warp-restore-$(sanitize_unit_part "$id")-${root}-$$-${n}"
+        fi
+        systemd-run --user --scope --quiet --collect \
+            --slice="$target_slice" --unit="$unit" \
+            -- /usr/bin/tail --pid="$root" -f /dev/null 9>&- >/dev/null 2>&1 &
+        newcg=""
+        for ((idx = 0; idx < 30; idx++)); do
+            newcg="$(systemctl --user show "$unit.scope" -p ControlGroup --value 2>/dev/null || true)"
+            [[ -n "$newcg" ]] && break
+            sleep 0.1
+        done
+        if [[ -z "$newcg" ]]; then
+            systemctl --user reset-failed "$unit.scope" >/dev/null 2>&1 || true
+            roots_failed=$((roots_failed + 1))
+            continue
+        fi
+        newprocs="/sys/fs/cgroup$newcg/cgroup.procs"
+        if [[ ! -w "$newprocs" ]]; then
+            systemctl --user stop "$unit.scope" >/dev/null 2>&1 || true
+            roots_failed=$((roots_failed + 1))
+            continue
+        fi
+        queue=("$root")
+        move_pids=()
+        idx=0
+        while ((idx < ${#queue[@]})); do
+            qpid="${queue[idx]}"
+            idx=$((idx + 1))
+            move_pids+=("$qpid")
+            local child
+            for child in ${children[$qpid]:-}; do
+                [[ "$child" =~ ^[0-9]+$ ]] || continue
+                [[ -z "${self_anc[$child]:-}" ]] || continue
+                [[ -e "/proc/$child" ]] || continue
+                cg="$(pid_cgroup "$child")"
+                [[ -n "$cg" ]] || continue
+                [[ "$cg" == *"/user@${uid}.service/"* ]] || continue
+                [[ "$(stat -c %u "/proc/$child" 2>/dev/null || echo 0)" == "$uid" ]] || continue
+                if [[ "$direction" == "in" ]]; then
+                    [[ "$cg" == *"/$CHROME_SLICE/"* ]] && continue
+                else
+                    [[ "$cg" == *"/$CHROME_SLICE/"* ]] || continue
+                fi
+                queue+=("$child")
+            done
+        done
+        local k moved_root=0
+        for ((k = ${#move_pids[@]} - 1; k >= 0; k--)); do
+            p="${move_pids[k]}"
+            [[ -e "/proc/$p" ]] || continue
+            printf '%s\n' "$p" >"$newprocs" 2>/dev/null || true
+        done
+        cg="$(pid_cgroup "$root")"
+        if [[ "$direction" == "in" ]]; then
+            [[ "$cg" == *"/$CHROME_SLICE/"* ]] && moved_root=1
+        else
+            [[ -n "$cg" && "$cg" != *"/$CHROME_SLICE/"* ]] && moved_root=1
+        fi
+        if ((moved_root)); then
+            moved_count=$((moved_count + 1))
+            if [[ "$direction" == "in" ]]; then APP_MIGRATED=1; else APP_RESTORED=1; fi
+        else
+            systemctl --user stop "$unit.scope" >/dev/null 2>&1 || true
+            roots_failed=$((roots_failed + 1))
+        fi
+    done
+    if ((roots_failed > 0)); then
+        APP_REOPEN=1
+        say "aviso: no pude mover en caliente algún proceso de $id; se aplicará al abrirla de nuevo"
+    fi
+    return 0
+}
+
+app_exclude() {
+    local id="$1"
+    [[ -n "$id" ]] || { say "error: falta el id .desktop"; return 1; }
+    if [[ "$id" == */* || "$id" == "." || "$id" == ".." ]]; then
+        say "error: id de app inválido"
+        return 1
+    fi
+    local src
+    if ! src="$(app_original_desktop_file "$id")"; then
+        say "error: no encuentro la app '$id' (¿desinstalada?)"
+        return 1
+    fi
+    if ! grep -q '^Exec=' "$src" 2>/dev/null; then
+        say "error: $id no tiene Exec= en su .desktop"
+        return 1
+    fi
+    ensure_app_wrapper || { say "error: no pude instalar el lanzador de apps excluidas"; return 1; }
+    mkdir -p "$APPS_BACKUP_DIR" "$APPS_DESKTOP_DIR" || { say "error: no pude preparar $APPS_DESKTOP_DIR"; return 1; }
+    local user="$APPS_DESKTOP_DIR/$id"
+    local backup_orig="$APPS_BACKUP_DIR/$id.orig" backup_none="$APPS_BACKUP_DIR/$id.none"
+    if [[ ! -f "$backup_orig" && ! -f "$backup_none" ]]; then
+        if [[ -f "$user" ]]; then
+            if app_is_our_override "$user"; then
+                : >"$backup_none"
+            else
+                cp -p "$user" "$backup_orig" || { say "error: no pude guardar $user"; return 1; }
+            fi
+        else
+            : >"$backup_none"
+        fi
+    fi
+    local wrapped
+    wrapped="$(desktop_wrap_content "$src")"
+    write_user_file "$user" "$wrapped" 644 || { say "error: no pude escribir $user"; return 1; }
+    local was_excluded=0
+    apps_state_has "$id" && was_excluded=1 || true
+    apps_add "$id" || { say "error: no pude guardar la lista de apps excluidas"; return 1; }
+    if ! bypass_master_on; then
+        if ((was_excluded == 0)); then
+            apps_remove "$id"
+            app_restore_desktop_original "$id" || true
+        fi
+        return 1
+    fi
+    migrate_app_pids "$id" in
+    log_event "app-bypass" "on $id migrated=$APP_MIGRATED"
+    return 0
+}
+
+app_include() {
+    local id="$1"
+    [[ -n "$id" ]] || { say "error: falta el id .desktop"; return 1; }
+    local was_excluded=0
+    apps_state_has "$id" && was_excluded=1 || true
+    app_restore_desktop_original "$id" || { say "error: no pude restaurar el .desktop de $id"; return 1; }
+    apps_remove "$id" || { say "error: no pude actualizar la lista de apps excluidas"; return 1; }
+    migrate_app_pids "$id" out
+    if ! bypass_desired_on; then
+        bypass_master_off || return 1
+    else
+        bypass_master_on || return 1
+    fi
+    if ((was_excluded)) || ((APP_RESTORED)); then
+        log_event "app-bypass" "off $id restored=$APP_RESTORED"
+    fi
+    return 0
+}
+
+app_toggle() {
+    local id="$1"
+    if app_id_is_chrome "$id"; then
+        if [[ "$(chrome_desired_state)" == "on" ]]; then
+            chrome_bypass_off
+        else
+            chrome_bypass_on
+        fi
+        return $?
+    fi
+    if apps_state_has "$id"; then
+        app_include "$id"
+    else
+        app_exclude "$id"
+    fi
+}
+
+# ¿Hay algún proceso de Chrome dentro de chromebypass.slice?
+chrome_has_pids_in_slice() {
+    local p exe cg
+    for p in /proc/[0-9]*; do
+        p="${p#/proc/}"
+        exe="$(readlink "/proc/$p/exe" 2>/dev/null || true)"
+        [[ "$exe" == /opt/google/chrome/chrome ]] || continue
+        cg="$(pid_cgroup "$p")"
+        [[ "$cg" == *"/$CHROME_SLICE/"* ]] && return 0
+    done
+    return 1
+}
+
+# Mueve Chrome ya abierto a chromebypass.slice sin reconectar WARP.
+CHROME_MIGRATED=0
+migrate_existing_chrome() {
+    [[ -x "$CHROME_REAL" ]] || return 0
+    migrate_app_pids "google-chrome.desktop" in
+    if ((APP_MIGRATED)); then CHROME_MIGRATED=1; fi
+    return 0
+}
+
+chrome_bypass_on() {
+    [[ -x "$CHROME_REAL" ]] || { say "Chrome no está instalado ($CHROME_REAL); nada que excluir"; return 0; }
+    command -v nft >/dev/null 2>&1 || { say "error: falta nftables; no puedo excluir Chrome"; return 1; }
+    local saved need_restart=0
+    saved="$(chrome_state_saved)"
+    ensure_chrome_launcher || { say "error: no pude instalar el lanzador de Chrome"; return 1; }
+    bypass_master_on || return 1
+    ((BYPASS_MASTER_APPLIED)) && need_restart=1
+    CHROME_MIGRATED=0
+    migrate_existing_chrome
+    ((CHROME_MIGRATED)) && need_restart=1
+    if ((need_restart)); then
+        restart_chrome_network
+        sleep 0.3
+        if [[ -n "$(chrome_pids_outside_slice || true)" ]]; then
+            migrate_existing_chrome
+        fi
+    fi
+    if ! verify_chrome_slice; then
+        if [[ "$saved" != "on" ]]; then
+            chrome_state_save on
+            log_event "chrome-bypass" "on"
+        fi
+        return 1
+    fi
+    if [[ "$saved" != "on" ]]; then
+        chrome_state_save on
+        log_event "chrome-bypass" "on"
+    fi
+    return 0
+}
+
+chrome_bypass_off() {
+    local saved was_in_slice=0
+    saved="$(chrome_state_saved)"
+    if [[ -x "$CHROME_REAL" ]]; then
+        chrome_has_pids_in_slice && was_in_slice=1 || true
+    fi
+    APP_RESTORED=0
+    if [[ -x "$CHROME_REAL" ]]; then
+        migrate_app_pids "google-chrome.desktop" out
+    fi
+    if [[ "$saved" != "off" ]]; then
         chrome_state_save off
         log_event "chrome-bypass" "off"
+    fi
+    if bypass_desired_on; then
+        bypass_master_on || return 1
+    else
+        bypass_master_off || return 1
+    fi
+    if ((was_in_slice)) || ((APP_RESTORED)); then
+        restart_chrome_network
+        sleep 0.2
     fi
     return 0
 }
@@ -1324,11 +1911,14 @@ sudo_prime() {
     sudo -n true 2>/dev/null && return 0
     local want="${CHROME_WANT:-$(chrome_state_saved)}" need_files=0
     case "$MODE" in
-        off | chrome-off)
+        off)
             need_files=0
             ;;
-        chrome-on)
+        chrome-on | chrome-off | app-on | app-off | app-toggle)
             chrome_system_files_ok || need_files=1
+            ;;
+        on)
+            policy_files_ok || need_files=1
             ;;
         rotate)
             if ((CHROME_TOGGLE_ONLY)); then
@@ -1675,19 +2265,126 @@ rotate() {
     return 1
 }
 
+# ------------------------------------------------------- listado de apps
+
+list_apps_mode() {
+    local id file name icon comment rel dir data_dir first=1 excluded
+    local desktop_names="${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_DESKTOP:-}:${DESKTOP_SESSION:-}"
+    local -A seen=()
+    local -a dirs=("$APPS_DESKTOP_DIR")
+    local -a data_dirs=()
+    IFS=':' read -ra data_dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for data_dir in "${data_dirs[@]}"; do
+        [[ -n "$data_dir" ]] && dirs+=("$data_dir/applications")
+    done
+    dirs+=("$HOME/.nix-profile/share/applications")
+    ((JSON_OUT)) && printf '['
+    local -a rows=()
+    for dir in "${dirs[@]}"; do
+        [[ -d "$dir" ]] || continue
+        while IFS= read -r -d '' file; do
+            rel="${file#"$dir"/}"
+            id="${rel//\//-}"
+            [[ -z "${seen[$id]:-}" ]] || continue
+            seen[$id]=1
+            local parsed typehid
+            parsed="$(awk -v desktops="$desktop_names" '
+                function matches(list,    n, a, i) {
+                    n = split(list, a, ";")
+                    for (i = 1; i <= n; i++)
+                        if (a[i] != "" && index(":" desktops ":", ":" a[i] ":") > 0) return 1
+                    return 0
+                }
+                BEGIN { sec = 0; type = ""; name = ""; icon = ""; comment = ""; hidden = 0; only = ""; notshow = "" }
+                /^\[/ {
+                    if ($0 == "[Desktop Entry]") sec = 1
+                    else if (sec) sec = 0
+                    next
+                }
+                sec {
+                    sub(/\r$/, "")
+                    eq = index($0, "=")
+                    if (!eq) next
+                    k = substr($0, 1, eq - 1); v = substr($0, eq + 1)
+                    if (k == "Type") type = v
+                    else if (k == "Name" && name == "") name = v
+                    else if (k == "Exec" && exec == "") exec = v
+                    else if (k == "Icon" && icon == "") icon = v
+                    else if (k == "Comment" && comment == "") comment = v
+                    else if (k == "NoDisplay" && v == "true") hidden = 1
+                    else if (k == "Hidden" && v == "true") hidden = 1
+                    else if (k == "OnlyShowIn") only = v
+                    else if (k == "NotShowIn") notshow = v
+                }
+                END {
+                    if (type != "" && type != "Application") hidden = 1
+                    if (only != "" && !matches(only)) hidden = 1
+                    if (notshow != "" && matches(notshow)) hidden = 1
+                    if (!hidden && name != "" && exec != "") {
+                        gsub(/\t/, " ", name); gsub(/\t/, " ", icon); gsub(/\t/, " ", comment)
+                        printf "%s\t%s\t%s\n", name, icon, comment
+                    }
+                }
+            ' "$file" 2>/dev/null || true)"
+            [[ -n "$parsed" ]] || continue
+            IFS=$'\t' read -r name icon comment <<<"$parsed"
+            excluded=0
+            if app_id_is_chrome "$id"; then
+                [[ "$(chrome_desired_state)" == "on" ]] && excluded=1
+            else
+                apps_state_has "$id" && excluded=1 || true
+            fi
+            local rec="$id"$'\t'"$name"$'\t'"$icon"$'\t'"$comment"$'\t'"$excluded"
+            if ((JSON_OUT)); then
+                ((first)) || printf ','
+                first=0
+                printf '{"id":"%s","name":"%s","icon":"%s","comment":"%s","chrome":%s,"excluded":%s}' \
+                    "$(json_escape "$id")" "$(json_escape "$name")" "$(json_escape "$icon")" \
+                    "$(json_escape "$comment")" \
+                    "$( [[ "$id" == "google-chrome.desktop" || "$id" == "com.google.Chrome.desktop" ]] && echo true || echo false )" \
+                    "$( ((excluded)) && echo true || echo false )"
+            else
+                rows+=("$rec")
+            fi
+        done < <(find "$dir" -type f -name '*.desktop' -print0 2>/dev/null | sort -z)
+    done
+    if ((JSON_OUT)); then
+        printf ']\n'
+    else
+        local rec
+        for rec in "${rows[@]}"; do
+            IFS=$'\t' read -r id name icon comment excluded <<<"$rec"
+            if ((excluded)); then printf 'excluida\t'; else printf 'incluida\t'; fi
+            printf '%s\t%s\n' "$id" "$name"
+        done
+    fi
+    exit 0
+}
+
 # ------------------------------------------------------------------ modos
 
 need_arch
+
+if [[ "$MODE" == "list-apps" ]]; then
+    list_apps_mode
+fi
 
 if [[ "$MODE" == "status" ]]; then
     detect_iface
     probe=0
     probe_limited || probe=$?
-    if systemctl is-active --quiet warp-svc 2>/dev/null; then svc=activo; else svc=parado; fi
-    st="$(warp_state)"
+    svc_active=0
+    if systemctl is-active --quiet warp-svc 2>/dev/null; then svc=activo; svc_active=1; else svc=parado; fi
+    raw_st="$(warp_state)"
+    st="$raw_st"
     case "$st" in connected) st=conectado ;; disconnected) st=desconectado ;; *) st=desconocido ;; esac
-    eg4="$(trace_field ip "$(fetch_trace 4)")"
-    eg6="$(trace_field ip "$(fetch_trace 6)")"
+    if ((FAST)); then
+        eg4=""
+        eg6=""
+    else
+        eg4="$(trace_field ip "$(fetch_trace 4)")"
+        eg6="$(trace_field ip "$(fetch_trace 6)")"
+    fi
     bst=0
     nft_table_state || bst=$?
     case "$bst" in
@@ -1695,7 +2392,7 @@ if [[ "$MODE" == "status" ]]; then
         1) blq=ausente ;;
         *) if [[ -z "$eg4" && -n "$eg6" ]]; then blq="activo (deducido: v4 no sale)"; else blq="desconocido (sin sudo)"; fi ;;
     esac
-    if unit_up "$WATCHDOG_UNIT"; then wd=activo; else wd=parado; fi
+    if unit_up "$WATCHDOG_UNIT"; then wd=activo; wd_active=1; else wd=parado; wd_active=0; fi
     if policy_present && ! same_content "$NFT_FILE" "$(nft_content)"; then blq="$blq, regla desactualizada"; fi
     cst=0
     nft_chrome_table_state || cst=$?
@@ -1704,20 +2401,75 @@ if [[ "$MODE" == "status" ]]; then
         1) ctab=ausente ;;
         *) ctab="desconocido (sin sudo)" ;;
     esac
-    if systemctl is-enabled --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null; then cunit=habilitado; else cunit=deshabilitado; fi
-    if systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null; then cunit="$cunit/activo"; else cunit="$cunit/inactivo"; fi
-    if systemctl is-active --quiet "$CHROME_WATCH_UNIT" 2>/dev/null; then cwatch=activo; else cwatch=parado; fi
-    if [[ -x "$CHROME_WRAPPER" ]]; then cwrap=instalado; else cwrap=ausente; fi
+    cunit_enabled=0
+    cunit_active=0
+    if systemctl is-enabled --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null; then cunit=habilitado; cunit_enabled=1; else cunit=deshabilitado; fi
+    if systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null; then cunit="$cunit/activo"; cunit_active=1; else cunit="$cunit/inactivo"; fi
+    if systemctl is-active --quiet "$CHROME_WATCH_UNIT" 2>/dev/null; then cwatch=activo; cwatch_active=1; else cwatch=parado; cwatch_active=0; fi
+    if [[ -x "$CHROME_WRAPPER" ]]; then cwrap=instalado; cwrap_installed=1; else cwrap=ausente; cwrap_installed=0; fi
     ch_out=0
     while IFS=$'\t' read -r cp ccg; do
         if [[ -n "$cp" ]]; then ch_out=$((ch_out + 1)); fi
     done < <(chrome_pids_outside_slice)
+    chrome_excluded=0
+    [[ "$(chrome_desired_state)" == "on" ]] && chrome_excluded=1 || true
+    local_apps=()
+    mapfile -t local_apps < <(apps_excluded_list)
+    apps_count=${#local_apps[@]}
+    any_excluded=0
+    if ((chrome_excluded || apps_count > 0)); then any_excluded=1; fi
+    mtu_raw="$(cat "/sys/class/net/$WARP_IF/mtu" 2>/dev/null || true)"
+    [[ "$mtu_raw" =~ ^[0-9]+$ ]] || mtu_raw=""
+    last_ok_line="$(grep -E '\] ok ' "$HISTORY" 2>/dev/null | tail -n1 || true)"
+    last_fail_line="$(grep -E '\] fail' "$HISTORY" 2>/dev/null | tail -n1 || true)"
+    last_epoch="$(last_rotate)"
+    now_epoch="$(date +%s)"
+    cooldown_left=0
+    if ((last_epoch > 0 && COOLDOWN > 0 && now_epoch - last_epoch < COOLDOWN)); then
+        cooldown_left=$((COOLDOWN - (now_epoch - last_epoch)))
+    fi
+    if ((JSON_OUT)); then
+        block_active_json="null"
+        if ((bst == 0)); then block_active_json=true
+        elif ((bst == 1)); then block_active_json=false
+        elif [[ -z "$eg4" && -n "$eg6" ]]; then block_active_json=true
+        fi
+        bypass_active_json="null"
+        if ((cst == 0)); then bypass_active_json=true
+        elif ((cst == 1)); then bypass_active_json=false
+        fi
+        quota_json="null"
+        if ((probe == 0)); then quota_json=true
+        elif ((probe == 1)); then quota_json=false
+        fi
+        mtu_json="null"
+        [[ -n "$mtu_raw" ]] && mtu_json="$mtu_raw"
+        apps_json=""
+        for app_entry in "${local_apps[@]}"; do
+            [[ -n "$apps_json" ]] && apps_json+=","
+            apps_json+="\"$(json_escape "$app_entry")\""
+        done
+        printf '{"service_active":%s,"warp_state":"%s","warp_connected":%s,"v4_block":"%s","v4_block_active":%s,"watchdog_active":%s,"v6_down":%s,"egress_v4":"%s","egress_v6":"%s","chrome_excluded":%s,"apps_excluded":[%s],"excluded_count":%d,"any_excluded":%s,"bypass_table":"%s","bypass_table_active":%s,"bypass_enabled":%s,"bypass_active":%s,"bypass_watch_active":%s,"chrome_wrapper_installed":%s,"chrome_pids_outside":%d,"mtu":%s,"quota_limited":%s,"last_rotate":%d,"cooldown_remaining":%d,"last_ok":"%s","last_fail":"%s","fast":%s}\n' \
+            "$(json_bool "$svc_active")" "$(json_escape "$raw_st")" \
+            "$( [[ "$raw_st" == "connected" ]] && echo true || echo false )" \
+            "$(json_escape "$blq")" "$block_active_json" "$(json_bool "$wd_active")" \
+            "$( [[ -e "$DOWN_FLAG" ]] && echo true || echo false )" \
+            "$(json_escape "$eg4")" "$(json_escape "$eg6")" \
+            "$(json_bool "$chrome_excluded")" "$apps_json" "$((apps_count + chrome_excluded))" "$(json_bool "$any_excluded")" \
+            "$(json_escape "$ctab")" "$bypass_active_json" "$(json_bool "$cunit_enabled")" \
+            "$(json_bool "$cunit_active")" "$(json_bool "$cwatch_active")" \
+            "$(json_bool "$cwrap_installed")" "$ch_out" "$mtu_json" "$quota_json" \
+            "$last_epoch" "$cooldown_left" "$(json_escape "$last_ok_line")" \
+            "$(json_escape "$last_fail_line")" "$(json_bool "$FAST")"
+        exit 0
+    fi
     say "servicio:     $svc"
     say "estado:       $st"
     say "bloqueo v4:   $blq"
     say "watchdog:     $wd"
     say "v6 caído:     $([[ -e "$DOWN_FLAG" ]] && echo "sí (bloqueo retirado)" || echo no)"
     say "chrome:       preferencia=$(chrome_state_saved), tabla=$ctab, unidad=$cunit, vigilancia=$cwatch, lanzador=$cwrap, fuera de slice=$ch_out"
+    say "apps:         excluidas=$( [[ ${#local_apps[@]} -gt 0 ]] && printf '%s' "${local_apps[*]}" || echo "ninguna" ), total=$((apps_count + chrome_excluded))"
     say "mtu:          $(cat "/sys/class/net/$WARP_IF/mtu" 2>/dev/null || echo "?")"
     say "egress v6:    ${eg6:-ninguno}"
     say "egress v4:    ${eg4:-ninguno}"
@@ -1726,8 +2478,8 @@ if [[ "$MODE" == "status" ]]; then
         1) say "cuota:        sin límite pendiente" ;;
         *) say "cuota:        sin logs de opencode" ;;
     esac
-    say "última ok:    $(grep -E '\] ok ' "$HISTORY" 2>/dev/null | tail -n1 || true)"
-    say "último fallo: $(grep -E '\] fail' "$HISTORY" 2>/dev/null | tail -n1 || true)"
+    say "última ok:    $last_ok_line"
+    say "último fallo: $last_fail_line"
     exit 0
 fi
 
@@ -1761,6 +2513,71 @@ if [[ "$MODE" == "chrome-on" || "$MODE" == "chrome-off" ]]; then
     else
         say "listo: Chrome incluido en WARP (sin rotar)"
     fi
+    exit 0
+fi
+
+if [[ "$MODE" == "app-on" || "$MODE" == "app-off" || "$MODE" == "app-toggle" ]]; then
+    check_rule
+    sudo_prime
+    ensure_packages
+    if app_id_is_chrome "$APP_ID"; then
+        if [[ "$MODE" == "app-on" ]]; then
+            CHROME_WANT="on"
+        elif [[ "$MODE" == "app-off" ]]; then
+            CHROME_WANT="off"
+        elif [[ "$(chrome_desired_state)" == "on" ]]; then
+            CHROME_WANT="off"
+        else
+            CHROME_WANT="on"
+        fi
+        apply_chrome_state "$CHROME_WANT" || die "no pude aplicar el cambio de exclusión de Chrome"
+        finish_rule
+        if [[ "$CHROME_WANT" == "on" ]]; then
+            say "listo: Chrome excluido de WARP (sale por la conexión normal, sin rotar)"
+        else
+            say "listo: Chrome incluido en WARP (sin rotar)"
+        fi
+        exit 0
+    fi
+    rc=0
+    case "$MODE" in
+        app-on) app_exclude "$APP_ID" || rc=$? ;;
+        app-off) app_include "$APP_ID" || rc=$? ;;
+        app-toggle) app_toggle "$APP_ID" || rc=$? ;;
+    esac
+    finish_rule
+    ((rc == 0)) || die "no pude aplicar el cambio de exclusión de $APP_ID"
+    if [[ "$MODE" == "app-toggle" ]]; then
+        if apps_state_has "$APP_ID"; then MODE="app-on"; else MODE="app-off"; fi
+    fi
+    if [[ "$MODE" == "app-on" ]]; then
+        say "listo: $APP_ID excluida de WARP (sale por la conexión normal, sin rotar)"
+    else
+        say "listo: $APP_ID incluida en WARP (sin rotar)"
+    fi
+    exit 0
+fi
+
+if [[ "$MODE" == "on" ]]; then
+    command -v warp-cli >/dev/null 2>&1 || die "WARP no está instalado"
+    sudo_prime
+    say "encendiendo WARP..."
+    ensure_service
+    ensure_registration
+    w mode warp >/dev/null 2>&1 || true
+    if [[ "$(warp_state)" != "connected" ]]; then
+        reconnect || die "no pude conectar WARP"
+    fi
+    if [[ "$FORCE_V6" == "1" ]]; then
+        if v6_ok; then
+            ensure_policy || say "aviso: sigo sin el bloqueo IPv4; las apps pueden salir por IPv4"
+        else
+            say "sin egress IPv6; sigo por IPv4"
+            remove_policy
+        fi
+    fi
+    log_event "on" ""
+    say "listo: WARP encendido"
     exit 0
 fi
 

@@ -1,10 +1,26 @@
-OMARCHY-ROTATE — COMANDOS
+OMARCHY-ROTATE — COMANDOS Y WIDGET
+
+Instalar script + widget de barra en tu usuario:
+  ./install.sh
+
+  Copia el script a ~/.local/bin/omarchy-rotate.sh y el widget a
+  ~/.config/omarchy/plugins/omarchy-rotate/. Si el shell está en marcha,
+  lo coloca en la barra (a la derecha) sin mover lo que ya tengas puesto.
+
+Widget de barra:
+  - Escudo en la barra + número de apps excluidas.
+  - Clic para abrir el panel: estado, bloqueo IPv4, salida actual,
+    Rotar IP, Apagar/Encender WARP, buscar apps e interruptores para
+    excluirlas o incluirlas en caliente (también apps ya abiertas).
+  - No hace falta usar la terminal para el día a día.
 
 Rotación normal (pregunta por Chrome en terminal):
   ./omarchy-rotate.sh
 
 Ver estado (no cambia nada):
   ./omarchy-rotate.sh --status
+  ./omarchy-rotate.sh --status --json
+  ./omarchy-rotate.sh --status --fast --json
 
 Forzar rotación (ignora el enfriamiento):
   ./omarchy-rotate.sh --force
@@ -15,11 +31,24 @@ Rotar solo si opencode detectó límite de cuota:
 No bloquear IPv4 en WARP:
   ./omarchy-rotate.sh --v4
 
+Encender WARP y restaurar el bloqueo IPv4 (sin rotar):
+  ./omarchy-rotate.sh --on
+
 Apagar WARP y retirar el bloqueo IPv4:
   ./omarchy-rotate.sh --off
 
 Rotar sin salida ni preguntas (usa la preferencia guardada):
   ./omarchy-rotate.sh --quiet
+
+Apps fuera de WARP (cualquiera del menú, Chrome incluido):
+  ./omarchy-rotate.sh --list-apps
+  ./omarchy-rotate.sh --list-apps --json
+  ./omarchy-rotate.sh --exclude-app <id.desktop>   Excluir (sin rotar)
+  ./omarchy-rotate.sh --include-app <id.desktop>   Incluir (sin rotar)
+  ./omarchy-rotate.sh --toggle-app <id.desktop>    Alternar
+
+  Ejemplo:
+  ./omarchy-rotate.sh --exclude-app org.telegram.desktop
 
 Chrome:
   ./omarchy-rotate.sh --chrome-out    Excluir Chrome de WARP (sin rotar)
@@ -44,6 +73,13 @@ Ejemplos:
   # Incluir Chrome y luego rotar
   ./omarchy-rotate.sh --chrome-in
   ./omarchy-rotate.sh --force
+
+Abrir/cerrar el panel por IPC:
+  omarchy-shell omarchy-rotate open
+  omarchy-shell omarchy-rotate close
+  omarchy-shell omarchy-rotate toggle
+  omarchy-shell omarchy-rotate refresh
+  omarchy-shell omarchy-rotate rotate
 
 Sudo sin contraseña para rotar:
   ./omarchy-rotate.sh --install-sudoers
