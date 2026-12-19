@@ -11,31 +11,19 @@
 # IPv4 en vez de dejarte sin red.
 #
 # Uso:
-#   omarchy-rotate.sh              prepara, comprueba y rota (pregunta por Chrome)
+#   omarchy-rotate.sh              prepara, comprueba y rota
 #   omarchy-rotate.sh --status     resumen y diagnóstico (no cambia nada)
-#   omarchy-rotate.sh --off        apaga WARP y retira el bloqueo IPv4 (la
-#                                  preferencia de Chrome se conserva)
+#   omarchy-rotate.sh --off        apaga WARP y retira el bloqueo
 #   omarchy-rotate.sh --force      ignora el enfriamiento entre rotaciones
 #   omarchy-rotate.sh --v4         no bloquea IPv4 (si el v6 no te funciona)
 #   omarchy-rotate.sh --if-limited solo rota si opencode registró el límite de
 #                                  cuota después de la última rotación
-#   omarchy-rotate.sh --exclude-chrome | --chrome-out
-#                                  excluye Chrome de WARP/rotación en caliente y
-#                                  sale sin rotar
-#   omarchy-rotate.sh --include-chrome | --chrome-in
-#                                  devuelve Chrome a WARP en caliente y sale sin
-#                                  rotar
 #   omarchy-rotate.sh --quiet      sin salida por pantalla
 #   omarchy-rotate.sh --install-sudoers
 #                                  permite rotar sin contraseña (solo los comandos
 #                                  que usa el script); --remove-sudoers lo quita.
 #                                  No hace falta: la primera vez que lo ejecutas
 #                                  en una terminal se instala solo.
-#
-# En una terminal, cada ejecución de la rotación pregunta si excluir Chrome del
-# túnel WARP, con el estado guardado como opción por defecto. Si cambias la
-# respuesta, aplica el cambio en caliente (sin reconectar ni rotar WARP) y sale
-# sin rotar. Con --quiet o sin terminal usa el estado guardado.
 #
 # Ajustes por variable de entorno (raramente necesarios):
 #   COOLDOWN=300        segundos mínimos entre rotaciones
@@ -102,25 +90,6 @@ LOCKFILE="${XDG_RUNTIME_DIR:-/tmp}/warp-rotate.lock"
 OPENCODE_LOG_DIR="${OPENCODE_LOG_DIR:-$HOME/.local/share/opencode/log}"
 OPENCODE_PLUGIN_DIR="${OPENCODE_PLUGIN_DIR:-$HOME/.config/opencode/plugin}"
 SUDOERS_FILE="${WARP_SUDOERS_FILE:-/etc/sudoers.d/warp-rotate}"
-
-# Exclusión de Chrome: su lanzador lo mantiene en chromebypass.slice (bajo
-# user@UID.service). La tabla nft chrome_bypass marca solo ese cgroup con el
-# fwmark anti-loop de WARP, enmascara la salida por la interfaz normal y un
-# servicio vigila que las reglas de permiso sigan en la tabla de WARP (que se
-# regenera al conectar). Al quitarla, Chrome vuelve al túnel sin reconectar.
-CHROME_SLICE="chromebypass.slice"
-CHROME_SLICE_PATH="user.slice/user-$(id -u).slice/user@$(id -u).service/$CHROME_SLICE"
-CHROME_NFT_TABLE="chrome_bypass"
-CHROME_NFT_FILE="${WARP_CHROME_NFT_FILE:-/etc/nftables.d/chromebypass.nft}"
-CHROME_BYPASS_UNIT="chromebypass.service"
-CHROME_WATCH_UNIT="chromebypass-watch.service"
-CHROME_WATCH_BIN="${WARP_CHROME_WATCH_BIN:-/usr/local/lib/warp-rotate/chromebypass-watch.sh}"
-CHROME_WRAPPER="${WARP_CHROME_WRAPPER:-/usr/local/bin/chrome-warp-bypass}"
-CHROME_REAL="/usr/bin/google-chrome-stable"
-CHROME_MARK="0x100cf"
-CHROME_STATE_FILE="$STATE_DIR/chrome-bypass"
-CHROME_DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-CHROME_PREWARM_DROPIN="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf"
 
 say() { [[ "$QUIET" == "1" ]] && return 0; printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -189,8 +158,6 @@ for a in "$@"; do
     case "$a" in
         --status) MODE="status" ;;
         --off) MODE="off" ;;
-        --exclude-chrome | --chrome-out) MODE="chrome-on" ;;
-        --include-chrome | --chrome-in) MODE="chrome-off" ;;
         --force) FORCE=1 ;;
         --v4) FORCE_V6=0 ;;
         --if-limited) IF_LIMITED=1 ;;
@@ -355,7 +322,6 @@ nft_content() {
 table ip $NFT_TABLE {
   chain out {
     type filter hook output priority 0; policy accept;
-    meta mark $CHROME_MARK accept
     meta l4proto { tcp, udp } th dport 53 accept
     oifname "$WARP_IF" reject
   }
@@ -536,613 +502,6 @@ remove_policy() {
     return 0
 }
 
-# ------------------------------------------- exclusión de Chrome (cgroup + nft)
-
-chrome_nft_content() {
-    cat <<NFT
-table inet $CHROME_NFT_TABLE {
-  chain out {
-    type route hook output priority -150; policy accept;
-    socket cgroupv2 level 4 "$CHROME_SLICE_PATH" ct mark set $CHROME_MARK meta mark set $CHROME_MARK
-  }
-  chain post {
-    type nat hook postrouting priority srcnat; policy accept;
-    meta mark $CHROME_MARK ip saddr 172.16.0.2 masquerade
-  }
-}
-NFT
-}
-
-chrome_watch_content() {
-    cat <<'WATCH'
-#!/usr/bin/env bash
-# Generado por omarchy-rotate.sh. Mantiene las reglas de permiso de Chrome en
-# la tabla nft de WARP, que warp-svc borra y vuelve a crear al conectar o
-# recargar su firewall. Solo toca reglas con nuestros comentarios.
-set -u
-PATH=/usr/bin:/bin
-
-NFT_TABLE="chrome_bypass"
-WARP_TABLE="cloudflare-warp"
-MARK="0x100cf"
-OUT_COMMENT="chrome-bypass-output"
-IN_COMMENT="chrome-bypass-input"
-
-has_table() { /usr/bin/nft list table inet "$1" >/dev/null 2>&1; }
-
-rule_handles() {
-    local chain="$1" comment="$2"
-    /usr/bin/nft -a list chain inet "$WARP_TABLE" "$chain" 2>/dev/null |
-        /usr/bin/sed -n "s/.*comment \"$comment\" # handle \([0-9][0-9]*\).*/\1/p"
-}
-
-del_rule_set() {
-    local chain="$1" comment="$2" h
-    while IFS= read -r h; do
-        [[ -n "$h" ]] || continue
-        /usr/bin/nft delete rule inet "$WARP_TABLE" "$chain" handle "$h" 2>/dev/null || true
-    done < <(rule_handles "$chain" "$comment")
-}
-
-del_rules() {
-    has_table "$WARP_TABLE" || return 0
-    del_rule_set output "$OUT_COMMENT"
-    del_rule_set input "$IN_COMMENT"
-}
-
-ensure_one_rule() {
-    local chain="$1" comment="$2"
-    shift 2
-    local -a handles=() h
-    local i
-    mapfile -t handles < <(rule_handles "$chain" "$comment")
-    if ((${#handles[@]} == 0)); then
-        /usr/bin/nft insert rule inet "$WARP_TABLE" "$chain" "$@" accept \
-            comment "\"$comment\"" 2>/dev/null || true
-        return 0
-    fi
-    for ((i = 1; i < ${#handles[@]}; i++)); do
-        h="${handles[i]}"
-        [[ -n "$h" ]] || continue
-        /usr/bin/nft delete rule inet "$WARP_TABLE" "$chain" handle "$h" 2>/dev/null || true
-    done
-}
-
-rules_ok() {
-    local out
-    out="$(/usr/bin/nft -a list table inet "$WARP_TABLE" 2>/dev/null)" || return 1
-    [[ "$out" == *"comment \"$OUT_COMMENT\""* && "$out" == *"comment \"$IN_COMMENT\""* ]]
-}
-
-sync_rules() {
-    if ! has_table "$NFT_TABLE"; then
-        del_rules
-        return 0
-    fi
-    rules_ok && return 0
-    if ! has_table "$WARP_TABLE"; then
-        del_rules
-        return 0
-    fi
-    ensure_one_rule output "$OUT_COMMENT" meta mark "$MARK"
-    ensure_one_rule input "$IN_COMMENT" ct mark "$MARK"
-}
-
-watch_loop() {
-    while :; do
-        sync_rules
-        sleep 1
-    done
-}
-
-case "${1:-watch}" in
-    sync) sync_rules ;;
-    cleanup) del_rules ;;
-    watch) watch_loop ;;
-    *) printf 'uso: %s [sync|cleanup|watch]\n' "$0" >&2; exit 2 ;;
-esac
-WATCH
-}
-
-chrome_nft_unit_content() {
-    cat <<UNIT
-[Unit]
-Description=Exclude Chrome from WARP (route chromebypass.slice via main)
-Wants=$CHROME_WATCH_UNIT
-After=nftables.service network-pre.target
-Before=network.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStartPre=/bin/sh -c '/usr/bin/nft list table inet $CHROME_NFT_TABLE >/dev/null 2>&1 && /usr/bin/nft delete table inet $CHROME_NFT_TABLE || true'
-ExecStart=/usr/bin/nft -f $CHROME_NFT_FILE
-ExecStartPost=$CHROME_WATCH_BIN sync
-ExecStop=/bin/sh -c '/usr/bin/nft list table inet $CHROME_NFT_TABLE >/dev/null 2>&1 && /usr/bin/nft delete table inet $CHROME_NFT_TABLE || true'
-ExecStopPost=$CHROME_WATCH_BIN cleanup
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-}
-
-chrome_watch_unit_content() {
-    cat <<UNIT
-[Unit]
-Description=Keep Chrome bypass allows in WARP nft table
-PartOf=$CHROME_BYPASS_UNIT
-After=$CHROME_BYPASS_UNIT
-
-[Service]
-Type=simple
-ExecStart=$CHROME_WATCH_BIN watch
-ExecStopPost=$CHROME_WATCH_BIN cleanup
-Restart=always
-RestartSec=2
-UNIT
-}
-
-chrome_wrapper_content() {
-    cat <<'WRAP'
-#!/bin/sh
-# Generado por omarchy-rotate.sh. Mantiene Chrome dentro de chromebypass.slice
-# reservando el nombre de la scope que Chrome intenta crear al arrancar para
-# que systemd no se lo lleve a app.slice. La exclusión se activa o desactiva
-# solo con la tabla nft chrome_bypass; este lanzador no cambia.
-exec /usr/bin/systemd-run --user --scope --quiet --collect \
-  --slice=chromebypass.slice \
-  --unit="app-com.google.Chrome-$$" \
-  -- /usr/bin/google-chrome-stable "$@"
-WRAP
-}
-
-chrome_prewarm_dropin_content() {
-    cat <<DROPIN
-[Service]
-ExecStart=
-ExecStart=$CHROME_WRAPPER --no-startup-window --keep-alive-for-test
-DROPIN
-}
-
-chrome_desktop_content() {
-    sed -E "s#^Exec=/usr/bin/google-chrome-stable( |\$)#Exec=$CHROME_WRAPPER\\1#" "$1"
-}
-
-write_user_file() {
-    local path="$1" content="$2" tmp rc=0
-    same_content "$path" "$content" && return 0
-    mkdir -p "$(dirname "$path")" || return 1
-    tmp="$(mktemp "${path}.XXXXXX")" || return 1
-    printf '%s\n' "$content" >"$tmp" || rc=1
-    if ((rc == 0)); then chmod 644 "$tmp" 2>/dev/null || rc=1; fi
-    if ((rc == 0)); then mv -f "$tmp" "$path" 2>/dev/null || rc=1; fi
-    if ((rc != 0)); then rm -f "$tmp"; return 1; fi
-    USER_FILE_CHANGED=1
-    return 0
-}
-
-USER_FILE_CHANGED=0
-PUT_CHANGED=0
-ensure_chrome_launcher() {
-    [[ -x "$CHROME_REAL" ]] || return 0
-    local ok=0 old_ufc="$USER_FILE_CHANGED" src name dst content dropin
-    USER_FILE_CHANGED=0
-    if ! same_content "$CHROME_WRAPPER" "$(chrome_wrapper_content)"; then
-        if ! put_file "$CHROME_WRAPPER" 755 "$(chrome_wrapper_content)"; then
-            say "aviso: no pude instalar el lanzador $CHROME_WRAPPER"
-            ok=1
-        fi
-    fi
-    for name in google-chrome.desktop com.google.Chrome.desktop; do
-        src="/usr/share/applications/$name"
-        [[ -f "$src" ]] || continue
-        dst="$CHROME_DESKTOP_DIR/$name"
-        if ! content="$(chrome_desktop_content "$src")"; then
-            say "aviso: no pude leer $src"
-            ok=1
-            continue
-        fi
-        write_user_file "$dst" "$content" || { say "aviso: no pude escribir $dst"; ok=1; }
-    done
-    dropin="$(chrome_prewarm_dropin_content)"
-    write_user_file "$CHROME_PREWARM_DROPIN" "$dropin" || { say "aviso: no pude escribir $CHROME_PREWARM_DROPIN"; ok=1; }
-    if ((USER_FILE_CHANGED)); then
-        systemctl --user daemon-reload >/dev/null 2>&1 || true
-    fi
-    USER_FILE_CHANGED="$old_ufc"
-    return "$ok"
-}
-
-chrome_policy_files_ok() {
-    same_content "$CHROME_NFT_FILE" "$(chrome_nft_content)" || return 1
-    same_content "$UNIT_DIR/$CHROME_BYPASS_UNIT" "$(chrome_nft_unit_content)" || return 1
-    same_content "$CHROME_WATCH_BIN" "$(chrome_watch_content)" || return 1
-    same_content "$UNIT_DIR/$CHROME_WATCH_UNIT" "$(chrome_watch_unit_content)" || return 1
-}
-
-# Archivos del sistema que toca el lanzador de Chrome. Los .desktop y el
-# drop-in de prewarm son del usuario y no necesitan sudo.
-chrome_system_files_ok() {
-    same_content "$CHROME_WRAPPER" "$(chrome_wrapper_content)" || return 1
-    chrome_policy_files_ok || return 1
-    if [[ -e "$NFT_FILE" || -e "$UNIT_DIR/$NFT_UNIT" ]]; then
-        same_content "$NFT_FILE" "$(nft_content)" || return 1
-        same_content "$UNIT_DIR/$NFT_UNIT" "$(nft_unit_content)" || return 1
-    fi
-}
-
-# La regla del bloqueo IPv4 ya instalada deja pasar el mark de Chrome (si no,
-# Chrome marcado hacia la interfaz normal quedaría rechazado por warpv4block).
-ensure_v4block_chrome_accept() {
-    [[ -e "$NFT_FILE" || -e "$UNIT_DIR/$NFT_UNIT" ]] || return 0
-    local changed=0 old="$PUT_CHANGED"
-    PUT_CHANGED=0
-    if [[ ! -e "$NFT_FILE" ]] || ! same_content "$NFT_FILE" "$(nft_content)"; then
-        put_file "$NFT_FILE" 644 "$(nft_content)" || { PUT_CHANGED="$old"; return 1; }
-        changed=1
-    fi
-    if [[ ! -e "$UNIT_DIR/$NFT_UNIT" ]] || ! same_content "$UNIT_DIR/$NFT_UNIT" "$(nft_unit_content)"; then
-        put_file "$UNIT_DIR/$NFT_UNIT" 644 "$(nft_unit_content)" || { PUT_CHANGED="$old"; return 1; }
-        changed=1
-    fi
-    if ((changed)); then
-        sudo_run systemctl daemon-reload >/dev/null 2>&1 || true
-        if unit_up "$NFT_UNIT"; then
-            sudo_run systemctl restart "$NFT_UNIT" >/dev/null 2>&1 || {
-                PUT_CHANGED="$old"
-                return 1
-            }
-        fi
-    fi
-    PUT_CHANGED="$old"
-    return 0
-}
-
-CHROME_POLICY_CHANGED=0
-ensure_chrome_policy_files() {
-    CHROME_POLICY_CHANGED=0
-    chrome_policy_files_ok && return 0
-    CHROME_POLICY_CHANGED=1
-    local old="$PUT_CHANGED"
-    PUT_CHANGED=0
-    if ! put_file "$CHROME_NFT_FILE" 644 "$(chrome_nft_content)"; then
-        say "aviso: no pude escribir $CHROME_NFT_FILE"
-        PUT_CHANGED="$old"
-        return 1
-    fi
-    if ! put_file "$UNIT_DIR/$CHROME_BYPASS_UNIT" 644 "$(chrome_nft_unit_content)"; then
-        say "aviso: no pude instalar $CHROME_BYPASS_UNIT"
-        PUT_CHANGED="$old"
-        return 1
-    fi
-    if ! put_file "$CHROME_WATCH_BIN" 755 "$(chrome_watch_content)"; then
-        say "aviso: no pude instalar $CHROME_WATCH_BIN"
-        PUT_CHANGED="$old"
-        return 1
-    fi
-    if ! put_file "$UNIT_DIR/$CHROME_WATCH_UNIT" 644 "$(chrome_watch_unit_content)"; then
-        say "aviso: no pude instalar $CHROME_WATCH_UNIT"
-        PUT_CHANGED="$old"
-        return 1
-    fi
-    if ((PUT_CHANGED)); then
-        sudo_run systemctl daemon-reload >/dev/null 2>&1 || true
-    fi
-    PUT_CHANGED="$old"
-    return 0
-}
-
-# 0 = tabla presente, 1 = ausente, 2 = desconocido (sin sudo).
-nft_chrome_table_state() {
-    command -v nft >/dev/null 2>&1 || return 1
-    nft list table inet "$CHROME_NFT_TABLE" >/dev/null 2>&1 && return 0
-    [[ "$(id -u)" == "0" ]] && return 1
-    if sudo_can nft list table inet "$CHROME_NFT_TABLE"; then
-        sudo -n nft list table inet "$CHROME_NFT_TABLE" >/dev/null 2>&1 && return 0
-        return 1
-    fi
-    return 2
-}
-
-chrome_table_active() {
-    local st=0
-    nft_chrome_table_state || st=$?
-    if ((st == 0)); then return 0; fi
-    if ((st == 1)); then return 1; fi
-    systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null
-}
-
-chrome_state_saved() {
-    local s=""
-    if [[ -r "$CHROME_STATE_FILE" ]]; then
-        s="$(tr -d '[:space:]' <"$CHROME_STATE_FILE" 2>/dev/null || true)"
-    fi
-    if [[ "$s" == "on" || "$s" == "off" ]]; then
-        printf '%s\n' "$s"
-    else
-        printf 'off\n'
-    fi
-}
-
-chrome_state_save() {
-    mkdir -p "$STATE_DIR" 2>/dev/null || true
-    printf '%s\n' "$1" >"$CHROME_STATE_FILE" 2>/dev/null || true
-}
-
-chrome_desired_state() {
-    if [[ -f "$CHROME_STATE_FILE" ]]; then
-        chrome_state_saved
-    elif chrome_table_active; then
-        printf 'on\n'
-    else
-        printf 'off\n'
-    fi
-}
-
-# Procesos del binario de Chrome (salvo crashpad) que no están en la slice.
-chrome_pids_outside_slice() {
-    local p exe cg
-    for p in /proc/[0-9]*; do
-        p="${p#/proc/}"
-        exe="$(readlink "/proc/$p/exe" 2>/dev/null || true)"
-        [[ "$exe" == /opt/google/chrome/chrome ]] || continue
-        cg="$(sed -n 's/^0:://p' "/proc/$p/cgroup" 2>/dev/null || true)"
-        [[ -n "$cg" ]] || continue
-        [[ "$cg" == *"/$CHROME_SLICE/"* ]] && continue
-        printf '%s\t%s\n' "$p" "$cg"
-    done
-}
-
-chrome_network_pids() {
-    local p cmd
-    for p in /proc/[0-9]*; do
-        p="${p#/proc/}"
-        cmd="$(cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' || true)"
-        [[ "$cmd" == *"/opt/google/chrome/chrome "* ]] || continue
-        [[ "$cmd" == *"--type=utility"* && "$cmd" == *"--utility-sub-type=network.mojom.NetworkService"* ]] || continue
-        printf '%s\n' "$p"
-    done
-}
-
-restart_chrome_network() {
-    local pids=() p i alive
-    mapfile -t pids < <(chrome_network_pids)
-    ((${#pids[@]})) || return 0
-    kill -TERM "${pids[@]}" 2>/dev/null || true
-    for ((i = 0; i < 20; i++)); do
-        alive=0
-        for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
-        ((alive == 0)) && return 0
-        sleep 0.1
-    done
-    for p in "${pids[@]}"; do kill -KILL "$p" 2>/dev/null || true; done
-    return 0
-}
-
-verify_chrome_slice() {
-    local bad p cg
-    bad="$(chrome_pids_outside_slice || true)"
-    [[ -n "$bad" ]] || return 0
-    say "aviso: hay procesos de Chrome fuera de $CHROME_SLICE:"
-    while IFS=$'\t' read -r p cg; do
-        [[ -n "$p" ]] || continue
-        say "  pid $p en ${cg##*/}"
-    done <<<"$bad"
-    return 1
-}
-
-# Mueve Chrome ya abierto (scope app-com.google.Chrome-<pid> en app.slice) a
-# una scope propia bajo chromebypass.slice, sin reconectar WARP. La scope
-# quedaría viva con tail hasta que salga el proceso principal de Chrome.
-CHROME_MIGRATED=0
-migrate_existing_chrome() {
-    [[ -x "$CHROME_REAL" ]] || return 0
-    local p exe cg base cgprocs newcg newprocs unit pid i attempt moved
-    local -A group_seen=() group_main=()
-    for p in /proc/[0-9]*; do
-        p="${p#/proc/}"
-        exe="$(readlink "/proc/$p/exe" 2>/dev/null || true)"
-        [[ "$exe" == /opt/google/chrome/chrome ]] || continue
-        cg="$(sed -n 's/^0:://p' "/proc/$p/cgroup" 2>/dev/null || true)"
-        [[ -n "$cg" ]] || continue
-        [[ "$cg" == *"/$CHROME_SLICE/"* ]] && continue
-        base="${cg##*/}"
-        [[ "$base" =~ ^app-com\.google\.Chrome-([0-9]+)\.scope$ ]] || continue
-        if [[ -z "${group_seen[$cg]:-}" ]]; then
-            group_seen[$cg]=1
-            group_main[$cg]="${BASH_REMATCH[1]}"
-        fi
-    done
-    ((${#group_seen[@]})) || return 0
-    for cg in "${!group_seen[@]}"; do
-        pid="${group_main[$cg]}"
-        [[ -r "/proc/$pid/cgroup" ]] || continue
-        unit="chrome-bypass-${pid}-$$"
-        systemd-run --user --scope --quiet --collect \
-            --slice="$CHROME_SLICE" --unit="$unit" \
-            -- /usr/bin/tail --pid="$pid" -f /dev/null 9>&- >/dev/null 2>&1 &
-        newcg=""
-        for ((i = 0; i < 30; i++)); do
-            newcg="$(systemctl --user show "$unit.scope" -p ControlGroup --value 2>/dev/null || true)"
-            [[ -n "$newcg" ]] && break
-            sleep 0.1
-        done
-        if [[ -z "$newcg" ]]; then
-            say "aviso: no pude crear scope para migrar Chrome (pid $pid)"
-            systemctl --user reset-failed "$unit.scope" >/dev/null 2>&1 || true
-            continue
-        fi
-        newprocs="/sys/fs/cgroup$newcg/cgroup.procs"
-        if [[ ! -w "$newprocs" ]]; then
-            say "aviso: no puedo migrar Chrome a $newcg"
-            continue
-        fi
-        cgprocs="/sys/fs/cgroup$cg/cgroup.procs"
-        moved=0
-        for ((attempt = 0; attempt < 4; attempt++)); do
-            [[ -r "$cgprocs" ]] || break
-            local -a pids=()
-            mapfile -t pids < <(cat "$cgprocs" 2>/dev/null || true)
-            ((${#pids[@]})) || break
-            if [[ -e "/proc/$pid" ]] && printf '%s\n' "$pid" >"$newprocs" 2>/dev/null; then
-                moved=1
-            fi
-            for p in "${pids[@]}"; do
-                [[ "$p" == "$pid" ]] && continue
-                [[ -e "/proc/$p" ]] || continue
-                if printf '%s\n' "$p" >"$newprocs" 2>/dev/null; then
-                    moved=1
-                fi
-            done
-            ((moved == 1)) || break
-            sleep 0.1
-        done
-        if ((moved == 0)); then
-            systemctl --user stop "$unit.scope" >/dev/null 2>&1 || true
-            continue
-        fi
-        CHROME_MIGRATED=1
-    done
-    return 0
-}
-
-chrome_bypass_on() {
-    [[ -x "$CHROME_REAL" ]] || { say "Chrome no está instalado ($CHROME_REAL); nada que excluir"; return 0; }
-    command -v nft >/dev/null 2>&1 || { say "error: falta nftables; no puedo excluir Chrome"; return 1; }
-    local was=0 need_apply=0 saved st=0
-    saved="$(chrome_state_saved)"
-    chrome_table_active && was=1 || true
-    ensure_chrome_launcher || { say "error: no pude instalar el lanzador de Chrome"; return 1; }
-    ensure_chrome_policy_files || return 1
-    ensure_v4block_chrome_accept || { say "error: no pude actualizar el bloqueo IPv4 para Chrome"; return 1; }
-    if ((was == 0 || CHROME_POLICY_CHANGED == 1)); then need_apply=1; fi
-    systemctl is-enabled --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null || need_apply=1
-    systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null || need_apply=1
-    systemctl is-active --quiet "$CHROME_WATCH_UNIT" 2>/dev/null || need_apply=1
-    if ((need_apply)); then
-        sudo_run systemctl enable "$CHROME_BYPASS_UNIT" >/dev/null 2>&1 || { say "error: no pude habilitar $CHROME_BYPASS_UNIT"; return 1; }
-        sudo_run systemctl restart "$CHROME_BYPASS_UNIT" >/dev/null 2>&1 || { say "error: no pude cargar la tabla nft de Chrome"; return 1; }
-    fi
-    nft_chrome_table_state || st=$?
-    if ((st == 1)); then say "error: la tabla nft $CHROME_NFT_TABLE no se cargó"; return 1; fi
-    if ! systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null; then
-        say "error: $CHROME_BYPASS_UNIT no quedó activo"
-        return 1
-    fi
-    CHROME_MIGRATED=0
-    migrate_existing_chrome
-    if ((need_apply == 1 || CHROME_MIGRATED == 1)); then
-        restart_chrome_network
-        sleep 0.3
-        if [[ -n "$(chrome_pids_outside_slice || true)" ]]; then
-            migrate_existing_chrome
-        fi
-    fi
-    if ! verify_chrome_slice; then
-        if [[ "$saved" != "on" ]]; then
-            chrome_state_save on
-            log_event "chrome-bypass" "on"
-        fi
-        return 1
-    fi
-    if [[ "$saved" != "on" ]]; then
-        chrome_state_save on
-        log_event "chrome-bypass" "on"
-    fi
-    return 0
-}
-
-chrome_bypass_off() {
-    local was=0 disabled=0 saved st=0
-    saved="$(chrome_state_saved)"
-    chrome_table_active && was=1 || true
-    if systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null || systemctl is-enabled --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null; then
-        sudo_run systemctl disable --now "$CHROME_BYPASS_UNIT" >/dev/null 2>&1 || true
-        disabled=1
-    fi
-    nft_chrome_table_state || st=$?
-    if ((st == 0)); then
-        sudo_run nft delete table inet "$CHROME_NFT_TABLE" >/dev/null 2>&1 || true
-    fi
-    if systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null ||
-        systemctl is-enabled --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null ||
-        systemctl is-active --quiet "$CHROME_WATCH_UNIT" 2>/dev/null; then
-        say "error: $CHROME_BYPASS_UNIT sigue activo o habilitado; no pude retirar la exclusión"
-        return 1
-    fi
-    st=0
-    nft_chrome_table_state || st=$?
-    if ((st == 0)); then
-        say "error: no pude retirar la tabla nft $CHROME_NFT_TABLE"
-        return 1
-    fi
-    if ((was == 1 || disabled == 1)); then
-        restart_chrome_network
-        sleep 0.2
-    fi
-    if [[ "$saved" != "off" || "$was" == "1" || "$disabled" == "1" ]]; then
-        chrome_state_save off
-        log_event "chrome-bypass" "off"
-    fi
-    return 0
-}
-
-apply_chrome_state() {
-    case "$1" in
-        on) chrome_bypass_on ;;
-        off) chrome_bypass_off ;;
-        *) die "estado de exclusión de Chrome inválido: $1" ;;
-    esac
-}
-
-# Pregunta en terminal si excluir Chrome. Deja la respuesta en CHROME_WANT.
-# Devuelve 1 si se cancela (Ctrl+C / EOF), para no tocar nada.
-chrome_ask_state() {
-    local default="$1" rc=0 ans
-    CHROME_WANT="$default"
-    if command -v gum >/dev/null 2>&1; then
-        local opts=(--affirmative "Sí" --negative "No")
-        if [[ "$default" == "on" ]]; then opts+=(--default); else opts+=(--default=false); fi
-        gum confirm "${opts[@]}" \
-            "¿Excluir Chrome de WARP? (Sí = Chrome sale por la conexión normal, sin rotar su IP)" || rc=$?
-        case "$rc" in
-            0) CHROME_WANT="on" ;;
-            1) CHROME_WANT="off" ;;
-            *) return 1 ;;
-        esac
-        return 0
-    fi
-    while :; do
-        if [[ "$default" == "on" ]]; then
-            read -r -p "¿Excluir Chrome de WARP? [S/n] " ans || return 1
-            ans="${ans:-s}"
-        else
-            read -r -p "¿Excluir Chrome de WARP? [s/N] " ans || return 1
-            ans="${ans:-n}"
-        fi
-        case "${ans,,}" in
-            s | si | sí | y | yes) CHROME_WANT="on"; return 0 ;;
-            n | no) CHROME_WANT="off"; return 0 ;;
-            *) printf 'Responde sí o no.\n' >&2 ;;
-        esac
-    done
-}
-
-CHROME_TOGGLE_ONLY=0
-CHROME_WANT="off"
-chrome_choose_state_for_run() {
-    local effective
-    CHROME_TOGGLE_ONLY=0
-    effective="$(chrome_desired_state)"
-    CHROME_WANT="$effective"
-    [[ "$QUIET" != "1" && -t 0 ]] || return 0
-    chrome_ask_state "$effective" || return 1
-    if [[ "$CHROME_WANT" != "$effective" ]]; then
-        CHROME_TOGGLE_ONLY=1
-    fi
-    return 0
-}
-
 install_plugin() {
     [[ -d "$OPENCODE_PLUGIN_DIR" ]] || return 0
     # Respeta que el usuario lo haya desactivado renombrándolo a .disabled.
@@ -1194,13 +553,8 @@ sudoers_cmds() {
         "/usr/bin/systemctl enable $NFT_UNIT $WATCHDOG_UNIT"
         "/usr/bin/systemctl disable --now $NFT_UNIT"
         "/usr/bin/systemctl disable --now $WATCHDOG_UNIT"
-        "/usr/bin/systemctl enable $CHROME_BYPASS_UNIT"
-        "/usr/bin/systemctl restart $CHROME_BYPASS_UNIT"
-        "/usr/bin/systemctl disable --now $CHROME_BYPASS_UNIT"
         "/usr/bin/nft list table ip $NFT_TABLE"
         "/usr/bin/nft delete table ip $NFT_TABLE"
-        "/usr/bin/nft list table inet $CHROME_NFT_TABLE"
-        "/usr/bin/nft delete table inet $CHROME_NFT_TABLE"
         "/usr/bin/rm -f $DOWN_FLAG"
         "/usr/bin/ip link set dev $WARP_IF mtu $WARP_MTU"
         "/usr/bin/ss -K -t state established ( dport = :443 )"
@@ -1322,28 +676,11 @@ set_mtu() {
 sudo_prime() {
     [[ "$(id -u)" == "0" ]] && return 0
     sudo -n true 2>/dev/null && return 0
-    local want="${CHROME_WANT:-$(chrome_state_saved)}" need_files=0
-    case "$MODE" in
-        off | chrome-off)
-            need_files=0
-            ;;
-        chrome-on)
-            chrome_system_files_ok || need_files=1
-            ;;
-        rotate)
-            if ((CHROME_TOGGLE_ONLY)); then
-                if [[ "$want" == "on" ]]; then chrome_system_files_ok || need_files=1; fi
-            else
-                if [[ "$FORCE_V6" == "1" ]]; then policy_files_ok || need_files=1; fi
-                if [[ "$want" == "on" ]]; then chrome_system_files_ok || need_files=1; fi
-            fi
-            ;;
-        *) need_files=1 ;;
-    esac
     # Con la regla de --install-sudoers no hace falta contraseña, salvo para
-    # instalar o actualizar archivos del sistema o si la regla está desfasada.
-    if ((NEED_RULE == 0 && need_files == 0)) && sudo_can nft list table ip "$NFT_TABLE"; then
-        return 0
+    # instalar o actualizar los archivos del bloqueo (eso no lo cubre la regla).
+    if sudo_can nft list table ip "$NFT_TABLE"; then
+        [[ "$MODE" == "off" || "$FORCE_V6" == "0" ]] && return 0
+        policy_files_ok && return 0
     fi
     [[ -t 0 ]] || return 0
     say "omarchy-rotate necesita sudo (bloqueo IPv4, MTU y cortar conexiones viejas):"
@@ -1697,27 +1034,11 @@ if [[ "$MODE" == "status" ]]; then
     esac
     if unit_up "$WATCHDOG_UNIT"; then wd=activo; else wd=parado; fi
     if policy_present && ! same_content "$NFT_FILE" "$(nft_content)"; then blq="$blq, regla desactualizada"; fi
-    cst=0
-    nft_chrome_table_state || cst=$?
-    case "$cst" in
-        0) ctab=activo ;;
-        1) ctab=ausente ;;
-        *) ctab="desconocido (sin sudo)" ;;
-    esac
-    if systemctl is-enabled --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null; then cunit=habilitado; else cunit=deshabilitado; fi
-    if systemctl is-active --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null; then cunit="$cunit/activo"; else cunit="$cunit/inactivo"; fi
-    if systemctl is-active --quiet "$CHROME_WATCH_UNIT" 2>/dev/null; then cwatch=activo; else cwatch=parado; fi
-    if [[ -x "$CHROME_WRAPPER" ]]; then cwrap=instalado; else cwrap=ausente; fi
-    ch_out=0
-    while IFS=$'\t' read -r cp ccg; do
-        if [[ -n "$cp" ]]; then ch_out=$((ch_out + 1)); fi
-    done < <(chrome_pids_outside_slice)
     say "servicio:     $svc"
     say "estado:       $st"
     say "bloqueo v4:   $blq"
     say "watchdog:     $wd"
     say "v6 caído:     $([[ -e "$DOWN_FLAG" ]] && echo "sí (bloqueo retirado)" || echo no)"
-    say "chrome:       preferencia=$(chrome_state_saved), tabla=$ctab, unidad=$cunit, vigilancia=$cwatch, lanzador=$cwrap, fuera de slice=$ch_out"
     say "mtu:          $(cat "/sys/class/net/$WARP_IF/mtu" 2>/dev/null || echo "?")"
     say "egress v6:    ${eg6:-ninguno}"
     say "egress v4:    ${eg4:-ninguno}"
@@ -1749,21 +1070,6 @@ if [[ "$MODE" == "remove-sudoers" ]]; then
     exit 0
 fi
 
-if [[ "$MODE" == "chrome-on" || "$MODE" == "chrome-off" ]]; then
-    if [[ "$MODE" == "chrome-on" ]]; then CHROME_WANT="on"; else CHROME_WANT="off"; fi
-    check_rule
-    sudo_prime
-    ensure_packages
-    apply_chrome_state "$CHROME_WANT" || die "no pude aplicar el cambio de exclusión de Chrome"
-    finish_rule
-    if [[ "$CHROME_WANT" == "on" ]]; then
-        say "listo: Chrome excluido de WARP (sale por la conexión normal, sin rotar)"
-    else
-        say "listo: Chrome incluido en WARP (sin rotar)"
-    fi
-    exit 0
-fi
-
 if [[ "$MODE" == "off" ]]; then
     command -v warp-cli >/dev/null 2>&1 || die "WARP no está instalado"
     sudo_prime
@@ -1772,28 +1078,11 @@ if [[ "$MODE" == "off" ]]; then
     remove_policy
     sudo_run systemctl stop warp-svc >/dev/null 2>&1 || say "aviso: no pude parar warp-svc"
     log_event "off" ""
-    say "listo: WARP apagado y sin bloqueo IPv4 (la preferencia de Chrome no cambia)"
+    say "listo: WARP apagado y sin bloqueo"
     exit 0
 fi
 
 # --- rotate
-if ! chrome_choose_state_for_run; then
-    say "cancelado; no cambio nada"
-    exit 130
-fi
-if ((CHROME_TOGGLE_ONLY)); then
-    check_rule
-    sudo_prime
-    ensure_packages
-    apply_chrome_state "$CHROME_WANT" || die "no pude aplicar el cambio de exclusión de Chrome"
-    finish_rule
-    if [[ "$CHROME_WANT" == "on" ]]; then
-        say "listo: Chrome excluido de WARP (sin rotar)"
-    else
-        say "listo: Chrome incluido en WARP (sin rotar)"
-    fi
-    exit 0
-fi
 if ((IF_LIMITED)); then
     lim=0
     probe_limited || lim=$?
@@ -1808,7 +1097,6 @@ cooldown_ok || exit 0
 check_rule
 sudo_prime
 ensure_packages
-apply_chrome_state "$CHROME_WANT" || die "no pude aplicar el estado de exclusión de Chrome"
 ensure_service
 ensure_registration
 w mode warp >/dev/null 2>&1 || true
