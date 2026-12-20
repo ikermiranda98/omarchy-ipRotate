@@ -11,7 +11,15 @@ Item {
 
   property var backend: null
   property string filterText: ""
+  property int selectedIndex: 0
+  property bool navActive: false
   readonly property alias searchFocusItem: filterInput
+
+  readonly property bool selectionVisible: filterInput.activeFocus
+    && filteredApps.length > 0
+    && (filterNeedle !== "" || navActive)
+
+  signal closeRequested()
 
   readonly property var status: (backend && backend.status) ? backend.status : ({})
   readonly property bool hasStatus: backend ? !!backend.statusLoaded : false
@@ -145,11 +153,67 @@ Item {
 
   function focusSearch() {
     filterInput.forceActiveFocus()
+    filterInput.cursorPosition = filterInput.length
   }
 
   function resetSearch() {
     root.filterText = ""
+    root.selectedIndex = 0
+    root.navActive = false
     filterInput.text = ""
+  }
+
+  function moveSelection(delta) {
+    var count = root.filteredApps.length
+    if (count === 0) {
+      root.selectedIndex = 0
+      return
+    }
+    var next = Math.max(0, Math.min(count - 1, root.selectedIndex + delta))
+    root.selectedIndex = next
+    root.navActive = true
+    root.ensureSelectedVisible(next)
+  }
+
+  function ensureSelectedVisible(index) {
+    Qt.callLater(function() {
+      var item = appsRepeater.itemAt(index)
+      if (!item)
+        return
+      var margin = Style.space(6)
+      var top = item.y
+      var bottom = top + item.height
+      var viewTop = appsFlick.contentY
+      var viewBottom = viewTop + appsFlick.height
+      if (top < viewTop + margin) {
+        appsFlick.contentY = Math.max(0, top - margin)
+      } else if (bottom > viewBottom - margin) {
+        var maxY = Math.max(0, appsFlick.contentHeight - appsFlick.height)
+        appsFlick.contentY = Math.min(maxY, bottom - appsFlick.height + margin)
+      }
+    })
+  }
+
+  function toggleSelectedApp() {
+    if (!root.selectionVisible || root.busy || !root.backend)
+      return
+    var list = root.filteredApps
+    if (root.selectedIndex < 0 || root.selectedIndex >= list.length)
+      return
+    var app = list[root.selectedIndex]
+    root.backend.setAppExcluded(app.id, !app.excluded)
+    root.focusSearch()
+  }
+
+  onFilterTextChanged: {
+    root.selectedIndex = 0
+    root.navActive = false
+    appsFlick.contentY = 0
+  }
+
+  onFilteredAppsChanged: {
+    if (root.selectedIndex >= root.filteredApps.length)
+      root.selectedIndex = Math.max(0, root.filteredApps.length - 1)
   }
 
   function appName(id) {
@@ -298,7 +362,11 @@ Item {
           enabled: !root.busy && !root.refreshing && !!root.backend
           opacity: enabled ? 1 : 0.45
           iconSpinning: root.refreshing || (root.busy && root.backend && root.backend.busyAction === "rotate")
-          onClicked: if (root.backend) root.backend.refreshFull()
+          onClicked: {
+            if (root.backend)
+              root.backend.refreshFull()
+            root.focusSearch()
+          }
         }
       }
 
@@ -319,7 +387,11 @@ Item {
           enabled: !root.busy && root.scriptAvailable
           opacity: enabled ? 1 : 0.45
           iconSpinning: root.busy && root.backend && root.backend.busyAction === "rotate"
-          onClicked: if (root.backend) root.backend.rotate()
+          onClicked: {
+            if (root.backend)
+              root.backend.rotate()
+            root.focusSearch()
+          }
         }
 
         Button {
@@ -334,7 +406,11 @@ Item {
           tooltipText: strings.t("action.power.tooltip")
           enabled: root.hasStatus && !root.busy && root.scriptAvailable
           opacity: enabled ? 1 : 0.45
-          onClicked: if (root.backend) root.backend.power(!root.powerOn)
+          onClicked: {
+            if (root.backend)
+              root.backend.power(!root.powerOn)
+            root.focusSearch()
+          }
         }
       }
 
@@ -534,18 +610,51 @@ Item {
           wrapMode: Text.WordWrap
         }
 
-        BorderSurface {
+        Item {
           id: searchBox
           width: parent.width
-          height: Math.round(Style.spacing.controlHeight + Style.spacing.sm * 2)
-          radius: Style.cornerRadius
-          color: Style.normalFillFor(root.fg, root.accent)
-          borderSpec: Border.controlSpec(filterInput.activeFocus ? "focus" : "normal", root.fg, root.accent)
+          height: Math.max(Style.space(Style.spacing.controlHeight + Style.spacing.sm * 2), filterInput.implicitHeight)
 
-          MouseArea {
+          TextField {
+            id: filterInput
             anchors.fill: parent
-            acceptedButtons: Qt.LeftButton
-            onPressed: root.focusSearch()
+            leftPadding: searchIcon.width + Style.spacing.rowPaddingX + Style.space(6)
+            rightPadding: searchClear.visible ? searchClear.width + Style.space(8) : Style.spacing.rowPaddingX
+            foreground: root.fg
+            accent: root.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            placeholderText: strings.t("apps.searchPlaceholder")
+            selectByMouse: true
+            focus: true
+            cursorDelegate: Rectangle {
+              width: 2
+              radius: 1
+              color: root.accent
+              visible: filterInput.cursorVisible
+            }
+            onTextChanged: if (text !== root.filterText) root.filterText = text
+            onAccepted: root.toggleSelectedApp()
+            Keys.onUpPressed: function(event) {
+              root.moveSelection(-1)
+              event.accepted = true
+            }
+            Keys.onDownPressed: function(event) {
+              root.moveSelection(1)
+              event.accepted = true
+            }
+            Keys.onEscapePressed: function(event) {
+              if (text !== "") {
+                root.filterText = ""
+                root.selectedIndex = 0
+                root.navActive = false
+                text = ""
+                forceActiveFocus()
+              } else {
+                root.closeRequested()
+              }
+              event.accepted = true
+            }
           }
 
           Text {
@@ -555,44 +664,39 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             text: "󰍉"
-            color: root.dim
+            color: filterInput.activeFocus ? root.fg : root.dim
             font.family: Style.font.family
             font.pixelSize: Style.font.body
           }
 
-          FilterInput {
-            id: filterInput
-            anchors.left: searchIcon.right
-            anchors.leftMargin: Style.space(6)
+          Item {
+            id: searchClear
+            visible: filterInput.text !== ""
+            width: Style.space(22)
+            height: parent.height
             anchors.right: parent.right
-            anchors.rightMargin: Style.spacing.rowPaddingX
-            anchors.verticalCenter: parent.verticalCenter
-            focus: true
-            color: root.fg
-            selectionColor: root.accent
-            selectedTextColor: Commons.Color.popups.background
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            onTextChanged: if (text !== root.filterText) root.filterText = text
-            Keys.onEscapePressed: function(event) {
-              root.filterText = ""
-              text = ""
-              focus = false
-              event.accepted = true
-            }
-          }
+            anchors.rightMargin: Style.space(6)
 
-          Text {
-            anchors.left: filterInput.left
-            anchors.right: filterInput.right
-            anchors.verticalCenter: parent.verticalCenter
-            visible: filterInput.text === "" && !filterInput.preeditText
-            textFormat: Text.PlainText
-            text: strings.t("apps.searchPlaceholder")
-            color: root.faint
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            elide: Text.ElideRight
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "✕"
+              color: searchClearMouse.containsMouse ? root.fg : root.dim
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+
+            MouseArea {
+              id: searchClearMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.filterText = ""
+                filterInput.text = ""
+                filterInput.forceActiveFocus()
+              }
+            }
           }
         }
 
@@ -624,14 +728,17 @@ Item {
             spacing: Style.space(4)
 
             Repeater {
+              id: appsRepeater
               model: root.filteredApps
               delegate: Toggle {
                 id: appToggle
                 required property var modelData
+                required property int index
                 width: appsColumn.width
                 label: String(modelData.name || modelData.id || "")
                 description: String(modelData.comment || "")
                 checked: !!modelData.excluded
+                hasCursor: root.selectionVisible && index === root.selectedIndex
                 foreground: root.fg
                 accent: root.accent
                 fontFamily: Style.font.family
@@ -641,6 +748,18 @@ Item {
                   if (root.busy || !root.backend)
                     return
                   root.backend.setAppExcluded(modelData.id, !modelData.excluded)
+                  root.focusSearch()
+                }
+
+                Rectangle {
+                  anchors.fill: parent
+                  radius: appToggle.radius
+                  color: "transparent"
+                  border.color: root.accent
+                  border.width: Style.space(1)
+                  antialiasing: true
+                  visible: appToggle.hasCursor
+                  z: 2
                 }
               }
             }

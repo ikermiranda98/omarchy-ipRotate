@@ -54,7 +54,7 @@ Uso del widget:
   - cabecera con estado, botón de refrescar y estado del bloqueo IPv4;
   - dirección de salida actual (IPv6 o IPv4);
   - botón **Rotar IP** (rota al momento, ignorando el enfriamiento) y botón **Apagar/Encender WARP**;
-  - buscador y lista de aplicaciones con interruptores: activadas quedan fuera de WARP; los cambios se aplican en caliente, también a apps abiertas.
+  - buscador y lista de aplicaciones con interruptores: activadas quedan fuera de WARP; los cambios se aplican en caliente, también a apps abiertas. El buscador recibe el foco al abrir el panel, muestra el cursor de escritura y permite filtrar escribiendo; con `↑`/`↓` se elige una coincidencia, `Enter` activa o desactiva la app seleccionada y `Esc` limpia la búsqueda (un segundo `Esc` cierra el panel).
 - También se puede abrir/cerrar desde IPC: `omarchy-shell omarchy-rotate open|close|toggle|refresh|rotate`.
 
 ### Script en terminal
@@ -214,7 +214,7 @@ COOLDOWN=60 ./omarchy-rotate.sh --quiet
 - `~/.config/omarchy/plugins/omarchy-rotate/` contiene un `manifest.json` (`bar-widget`), `BarWidget.qml`, `Backend.qml`, `Controls.qml`, el helper Python `helper/rotate_helper.py` y traducciones `i18n/en.json` / `i18n/es.json`.
 - El helper es un proceso Python persistente que habla JSON por líneas con QML; ejecuta `omarchy-rotate.sh` con `WARP_ROTATE_NO_TTY=1` y `NOTIFY=0` (sin abrir terminal ni duplicar notificaciones).
 - El estado local se refresca cada pocos segundos; el estado completo con sondas de egress y la lista de apps se actualizan al abrir el panel, al refrescar y tras cada acción.
-- La interfaz usa los componentes nativos de Omarchy (`BarWidget`, `WidgetButton`, `KeyboardPanel`, `Button`, `Toggle`, `FilterInput`, `BorderSurface`, `WheelScroll`), los tokens del tema activo, movimiento y textos en inglés/español. El panel toma el foco del teclado al abrirse, de modo que la búsqueda de aplicaciones se puede escribir directamente.
+- La interfaz usa los componentes nativos de Omarchy (`BarWidget`, `WidgetButton`, `KeyboardPanel`, `Button`, `Toggle`, `TextField`, `BorderSurface`, `WheelScroll`), los tokens del tema activo, movimiento y textos en inglés/español. El panel toma el foco del teclado al abrirse, el campo de búsqueda usa el `TextField` nativo con cursor visible y borde de foco, y admite navegación con teclado (`↑`/`↓`/`Enter`/`Esc`).
 
 ## Archivos instalados
 

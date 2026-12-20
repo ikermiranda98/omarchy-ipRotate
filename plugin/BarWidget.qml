@@ -124,6 +124,7 @@ BarWidget {
       width: parent.width
       height: parent.height
       backend: backend
+      onCloseRequested: root.close()
     }
   }
 }
