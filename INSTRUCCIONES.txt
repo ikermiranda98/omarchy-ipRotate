@@ -1,89 +1,45 @@
-OMARCHY-ROTATE — COMANDOS Y WIDGET
+OMARCHY-IPROTATE — IPROTATE PARA LA BARRA DE OMARCHY
 
-Instalar script + widget de barra en tu usuario:
-  ./install.sh
+Instalar (un solo comando):
+  curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-ipRotate/main/install.sh | bash
 
-  Copia el script a ~/.local/bin/omarchy-rotate.sh y el widget a
-  ~/.config/omarchy/plugins/omarchy-rotate/. Si el shell está en marcha,
-  lo coloca en la barra (a la derecha) sin mover lo que ya tengas puesto.
+  O con el gestor de plugins de Omarchy:
+  omarchy plugin add https://github.com/ikermiranda98/omarchy-ipRotate --enable --yes
 
-Widget de barra:
-  - Escudo en la barra + número de apps excluidas.
-  - Clic para abrir el panel: estado, bloqueo IPv4, salida actual,
-    Rotar IP, Apagar/Encender WARP, buscar apps e interruptores para
-    excluirlas o incluirlas en caliente (también apps ya abiertas).
-  - No hace falta usar la terminal para el día a día.
+  El plugin queda como checkout git en ~/.config/omarchy/plugins/omarchy-rotate/
+  y el widget se activa en la barra. No hace falta instalar ni ejecutar ningún
+  script aparte: el antiguo omarchy-rotate.sh es ahora el motor interno del
+  plugin.
 
-Rotación normal (pregunta por Chrome en terminal):
-  ./omarchy-rotate.sh
+Actualizar:
+  ~/.config/omarchy/plugins/omarchy-rotate/install.sh
+  (o: omarchy plugin update omarchy-rotate --yes)
 
-Ver estado (no cambia nada):
-  ./omarchy-rotate.sh --status
-  ./omarchy-rotate.sh --status --json
-  ./omarchy-rotate.sh --status --fast --json
+Quitar (conserva el estado y las apps excluidas):
+  ~/.config/omarchy/plugins/omarchy-rotate/install.sh --uninstall
+  (o: omarchy plugin remove omarchy-rotate --yes)
 
-Forzar rotación (ignora el enfriamiento):
-  ./omarchy-rotate.sh --force
+Uso del widget:
+  - En la barra aparece el icono de planeta; cuando hay apps excluidas y WARP
+    está conectado, el número se muestra en pequeño en la esquina inferior
+    derecha del icono.
+  - Clic para abrir el panel: estado, bloqueo IPv4, salida actual, botón de
+    rotar, botón de apagar (solo visible con WARP encendido), buscador de apps
+    e interruptores para excluirlas o incluirlas en caliente (también apps ya
+    abiertas).
+  - Buscador: escribe para filtrar, ↑/↓ para elegir, Enter para activar o
+    desactivar la app, Esc para limpiar y otro Esc para cerrar el panel.
+  - Rotar enciende WARP si estaba apagado y rota la IP al momento.
 
-Rotar solo si opencode detectó límite de cuota:
-  ./omarchy-rotate.sh --if-limited
-
-No bloquear IPv4 en WARP:
-  ./omarchy-rotate.sh --v4
-
-Encender WARP y restaurar el bloqueo IPv4 (sin rotar):
-  ./omarchy-rotate.sh --on
-
-Apagar WARP y retirar el bloqueo IPv4:
-  ./omarchy-rotate.sh --off
-
-Rotar sin salida ni preguntas (usa la preferencia guardada):
-  ./omarchy-rotate.sh --quiet
-
-Apps fuera de WARP (cualquiera del menú, Chrome incluido):
-  ./omarchy-rotate.sh --list-apps
-  ./omarchy-rotate.sh --list-apps --json
-  ./omarchy-rotate.sh --exclude-app <id.desktop>   Excluir (sin rotar)
-  ./omarchy-rotate.sh --include-app <id.desktop>   Incluir (sin rotar)
-  ./omarchy-rotate.sh --toggle-app <id.desktop>    Alternar
-
-  Ejemplo:
-  ./omarchy-rotate.sh --exclude-app org.telegram.desktop
-
-Chrome:
-  ./omarchy-rotate.sh --chrome-out    Excluir Chrome de WARP (sin rotar)
-  ./omarchy-rotate.sh --chrome-in     Incluir Chrome en WARP (sin rotar)
-
-  Alias:
-  ./omarchy-rotate.sh --exclude-chrome
-  ./omarchy-rotate.sh --include-chrome
-
-Pregunta al rotar:
-  Sí = Chrome fuera de WARP (conexión normal, no rota)
-  No = Chrome dentro de WARP (usa el túnel y rota con él)
-  La opción por defecto es la última preferencia guardada.
-  Si cambias la respuesta, se aplica en caliente y sale sin rotar.
-  Ctrl+C cancela sin cambiar nada.
-
-Ejemplos:
-  # Excluir Chrome y luego rotar
-  ./omarchy-rotate.sh --chrome-out
-  ./omarchy-rotate.sh --force
-
-  # Incluir Chrome y luego rotar
-  ./omarchy-rotate.sh --chrome-in
-  ./omarchy-rotate.sh --force
-
-Abrir/cerrar el panel por IPC:
+IPC:
+  omarchy-shell omarchy-rotate toggle
   omarchy-shell omarchy-rotate open
   omarchy-shell omarchy-rotate close
-  omarchy-shell omarchy-rotate toggle
   omarchy-shell omarchy-rotate refresh
   omarchy-shell omarchy-rotate rotate
 
-Sudo sin contraseña para rotar:
-  ./omarchy-rotate.sh --install-sudoers
-  ./omarchy-rotate.sh --remove-sudoers
+Estado y datos:
+  ~/.local/state/warp-rotate/    estado, historial, apps excluidas y copias
+  ~/.config/omarchy/plugins/omarchy-rotate/    plugin y motor interno
 
-Ayuda:
-  ./omarchy-rotate.sh --help
+Más detalles en README.md.

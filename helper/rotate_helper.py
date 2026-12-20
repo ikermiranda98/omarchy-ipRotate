@@ -2,9 +2,9 @@
 """rotate_helper — backend for the omarchy-rotate Omarchy bar widget.
 
 The widget starts this long-lived process and talks newline-delimited JSON on
-stdin/stdout. It never asks the user for commands: every action invokes
-omarchy-rotate.sh with an argv list (no shell), with notifications disabled and
-without trying to open a terminal.
+stdin/stdout. It never asks the user for commands: every action invokes the
+bundled helper/omarchy-rotate.sh with an argv list (no shell), with notifications
+disabled and without trying to open a terminal.
 
 Commands (one JSON object per line):
 
@@ -20,7 +20,7 @@ Commands (one JSON object per line):
 
 Events:
 
-  {"event":"hello","version":"...","script":"/path/omarchy-rotate.sh"}
+  {"event":"hello","version":"...","script":"/path/helper/omarchy-rotate.sh"}
   {"event":"status","fast":bool,"data":{...}}
   {"event":"apps","items":[...]}
   {"event":"busy","active":bool,"action":"...","app":"..."}
@@ -108,10 +108,14 @@ class Runner:
         env_script = os.environ.get("OMARCHY_ROTATE_SCRIPT")
         if env_script:
             candidates.append(env_script)
-        repo_script = Path(__file__).resolve().parent.parent.parent / "omarchy-rotate.sh"
+        helper_dir = Path(__file__).resolve().parent
+        bundled_script = helper_dir / "omarchy-rotate.sh"
+        plugin_script = helper_dir.parent / "omarchy-rotate.sh"
+        legacy_script = Path.home() / ".local/bin/omarchy-rotate.sh"
         candidates.extend([
-            str(Path.home() / ".local/bin/omarchy-rotate.sh"),
-            str(repo_script),
+            str(bundled_script),
+            str(plugin_script),
+            str(legacy_script),
         ])
         which = shutil.which("omarchy-rotate.sh")
         if which:
@@ -404,7 +408,7 @@ class LineReader:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--script", default=None, help="path to omarchy-rotate.sh")
+    parser.add_argument("--script", default=None, help="path to helper/omarchy-rotate.sh")
     args = parser.parse_args()
 
     runner = Runner(args.script)

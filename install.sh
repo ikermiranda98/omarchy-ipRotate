@@ -1,88 +1,124 @@
 #!/usr/bin/env bash
-# Instala omarchy-rotate.sh y el widget de barra omarchy-rotate en tu usuario.
-# No toca archivos del sistema (/usr/share/omarchy, /etc, /usr/local): el script
-# aplica sus cambios de sistema cuando hace falta, como siempre.
+# Install, update or remove ipRotate for Omarchy.
+#
+#   curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-ipRotate/main/install.sh | bash
+#   ./install.sh              install or update the plugin
+#   ./install.sh --uninstall  remove the plugin (keeps WARP state and exclusions)
+#   ./install.sh --yes        do not ask before uninstalling
+#
+# Safe to run again: a git-managed plugin is updated, the bar widget is enabled
+# when needed, and the old standalone ~/.local/bin/omarchy-rotate.sh is removed.
 
 set -euo pipefail
 
-REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
+REPO_URL="${IPROTATE_REPO:-https://github.com/ikermiranda98/omarchy-ipRotate.git}"
+PLUGIN_ID="omarchy-rotate"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-PLUGIN_DIR="$CONFIG_HOME/omarchy/plugins/omarchy-rotate"
-SCRIPT_SRC="$REPO_DIR/omarchy-rotate.sh"
-PLUGIN_SRC="$REPO_DIR/plugin"
+BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
+TARGET="$CONFIG_HOME/omarchy/plugins/$PLUGIN_ID"
+LEGACY_SCRIPT="$BIN_DIR/omarchy-rotate.sh"
+UNINSTALL=0
+ASSUME_YES=0
 
-fail() {
-  echo "install.sh: $*" >&2
-  exit 1
+for arg in "$@"; do
+  case "$arg" in
+    --uninstall|remove) UNINSTALL=1 ;;
+    --yes|-y) ASSUME_YES=1 ;;
+    --help|-h)
+      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *) printf 'install.sh: unknown option %s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+
+say() { printf '  %s\n' "$*"; }
+fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+
+command -v omarchy >/dev/null 2>&1 ||
+  fail "Omarchy is required (the omarchy command was not found)."
+command -v jq >/dev/null 2>&1 || fail "jq is required."
+command -v git >/dev/null 2>&1 || fail "git is required."
+command -v python3 >/dev/null 2>&1 || fail "python3 is required."
+
+is_iprotate() {
+  [[ -f "$1/manifest.json" ]] &&
+    jq -e --arg id "$PLUGIN_ID" '.id == $id' "$1/manifest.json" >/dev/null 2>&1
 }
 
-[[ -f $SCRIPT_SRC ]] || fail "no encuentro $SCRIPT_SRC"
-[[ -f $PLUGIN_SRC/manifest.json ]] || fail "no encuentro $PLUGIN_SRC/manifest.json"
-command -v python3 >/dev/null 2>&1 || fail "falta python3 (lo necesita el helper del widget)"
+plugin_listed() {
+  omarchy plugin list --json 2>/dev/null |
+    jq -e --arg id "$PLUGIN_ID" 'any(.[]; .id == $id)' >/dev/null 2>&1
+}
 
-install -d "$BIN_DIR"
-install -m 0755 "$SCRIPT_SRC" "$BIN_DIR/omarchy-rotate.sh"
-echo "Script instalado: $BIN_DIR/omarchy-rotate.sh"
+plugin_enabled() {
+  omarchy plugin list --json 2>/dev/null |
+    jq -e --arg id "$PLUGIN_ID" 'any(.[]; .id == $id and .enabled == true)' >/dev/null 2>&1
+}
 
-# Copia el plugin a un directorio temporal dentro de plugins/ para reemplazarlo
-# de forma atómica y no dejar restos si algo falla a mitad.
-PLUGINS_PARENT=$(dirname "$PLUGIN_DIR")
-install -d "$PLUGINS_PARENT"
-SOURCE_REAL=$(cd -- "$PLUGIN_SRC" && pwd -P)
-TARGET_REAL=""
-if [[ -d $PLUGIN_DIR ]]; then
-  TARGET_REAL=$(cd -- "$PLUGIN_DIR" && pwd -P)
+update_legacy_references() {
+  local opencode_plugin="$CONFIG_HOME/opencode/plugin/warp-rotate.ts"
+  if [[ -f "$opencode_plugin" ]] && grep -Fq "$LEGACY_SCRIPT" "$opencode_plugin"; then
+    sed -i "s|$LEGACY_SCRIPT|$TARGET/helper/omarchy-rotate.sh|g" "$opencode_plugin" || true
+  fi
+}
+
+if (( UNINSTALL )); then
+  if (( ! ASSUME_YES )); then
+    if [[ -t 0 ]]; then
+      printf 'Remove ipRotate from Omarchy? [y/N] '
+      read -r answer || answer=""
+      [[ "$answer" =~ ^[Yy]$ ]] || { say "Cancelled."; exit 0; }
+    else
+      fail "refusing to uninstall without confirmation; pass --yes"
+    fi
+  fi
+  if plugin_listed; then
+    say "Removing $PLUGIN_ID"
+    omarchy plugin remove "$PLUGIN_ID" --yes || true
+  elif [[ -e "$TARGET" ]]; then
+    rm -rf "$TARGET"
+    omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+  fi
+  rm -f "$LEGACY_SCRIPT"
+  say "Removed. Your WARP state and exclusions in ~/.local/state/warp-rotate were kept."
+  exit 0
 fi
 
-if [[ -n $TARGET_REAL && $SOURCE_REAL == "$TARGET_REAL" ]]; then
-  echo "Plugin ya está en $PLUGIN_DIR; no hace falta copiarlo"
-else
-  TMP_DIR=$(mktemp -d "$PLUGINS_PARENT/.omarchy-rotate.tmp.XXXXXX")
-  trap 'rm -rf "$TMP_DIR" "${TMP_DIR}.old"' EXIT
-  install -d "$TMP_DIR/helper" "$TMP_DIR/i18n"
-  install -m 0644 "$PLUGIN_SRC/manifest.json" "$TMP_DIR/manifest.json"
-  install -m 0644 "$PLUGIN_SRC"/*.qml "$TMP_DIR/"
-  install -m 0755 "$PLUGIN_SRC/helper/rotate_helper.py" "$TMP_DIR/helper/rotate_helper.py"
-  install -m 0644 "$PLUGIN_SRC/i18n"/*.json "$TMP_DIR/i18n/"
-
-  if [[ -e $PLUGIN_DIR || -L $PLUGIN_DIR ]]; then
-    mv "$PLUGIN_DIR" "${TMP_DIR}.old"
-  fi
-  if ! mv "$TMP_DIR" "$PLUGIN_DIR"; then
-    [[ -e ${TMP_DIR}.old ]] && mv "${TMP_DIR}.old" "$PLUGIN_DIR"
-    fail "no pude reemplazar $PLUGIN_DIR"
-  fi
-  rm -rf "${TMP_DIR}.old"
-  trap - EXIT
-  echo "Widget instalado: $PLUGIN_DIR"
-fi
-
-# Con el shell en marcha, descubre el plugin y lo coloca en la barra solo si no
-# está ya puesto (putBarWidget respeta la posición que haya elegido el usuario).
-if command -v omarchy-shell >/dev/null 2>&1; then
-  if omarchy-shell shell rescanPlugins >/dev/null 2>&1; then
-    placed=""
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-      if omarchy plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "omarchy-rotate")' >/dev/null 2>&1; then
-        placed=$(omarchy-shell shell putBarWidget omarchy-rotate '{"section":"right"}' 2>/dev/null || true)
-        case "$placed" in
-          ""|ok) break ;;
-        esac
-      fi
-      sleep 0.2
-    done
-    case "$placed" in
-      ""|ok) echo "Widget disponible en la barra (omarchy-rotate)" ;;
-      *) echo "Plugin instalado; no se pudo colocar automáticamente en la barra ($placed)." >&2
-         echo "Puedes añadirlo con: omarchy plugin enable omarchy-rotate" >&2 ;;
-    esac
+if [[ -e "$TARGET" ]]; then
+  is_iprotate "$TARGET" ||
+    fail "$TARGET exists but is not the ipRotate plugin; move it away first."
+  if [[ -d "$TARGET/.git" ]]; then
+    say "Updating $PLUGIN_ID from $REPO_URL"
+    if ! omarchy plugin update "$PLUGIN_ID" --yes; then
+      say "warning: could not update (local changes?); keeping the installed copy"
+    fi
   else
-    echo "El shell de Omarchy no está respondiendo; el widget se cargará al iniciar sesión." >&2
+    say "Replacing legacy non-git install with a git-managed plugin"
+    legacy_backup="$TARGET.legacy.$$"
+    mv "$TARGET" "$legacy_backup"
+    if ! omarchy plugin add "$REPO_URL" --enable --yes; then
+      mv "$legacy_backup" "$TARGET"
+      fail "could not add $PLUGIN_ID from $REPO_URL"
+    fi
+    rm -rf "$legacy_backup"
   fi
 else
-  echo "No encontré omarchy-shell; el widget se cargará cuando exista el shell de Omarchy." >&2
+  say "Installing $PLUGIN_ID from $REPO_URL"
+  omarchy plugin add "$REPO_URL" --enable --yes
 fi
 
-echo
-echo "Listo. El widget abre el panel de WARP Rotate; los cambios de apps se aplican en caliente."
+if ! plugin_enabled; then
+  say "Enabling $PLUGIN_ID"
+  omarchy plugin enable "$PLUGIN_ID" --section right
+fi
+
+if [[ -e "$LEGACY_SCRIPT" ]]; then
+  update_legacy_references
+  rm -f "$LEGACY_SCRIPT"
+  say "Removed old standalone $LEGACY_SCRIPT (the engine now lives inside the plugin)"
+fi
+
+VERSION=$(jq -r '.version // "unknown"' "$TARGET/manifest.json")
+say "Installed ipRotate $VERSION. Open the panel with:"
+say "  omarchy-shell $PLUGIN_ID toggle"
