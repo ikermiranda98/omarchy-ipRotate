@@ -27,7 +27,7 @@ for arg in "$@"; do
     --uninstall|remove) UNINSTALL=1 ;;
     --yes|-y) ASSUME_YES=1 ;;
     --help|-h)
-      sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) printf 'install.sh: unknown option %s\n' "$arg" >&2; exit 2 ;;
