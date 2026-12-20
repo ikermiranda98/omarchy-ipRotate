@@ -54,8 +54,8 @@ drives internally.
 - **Hot app exclusion.** Uses `cgroup v2` plus `nftables`; excluded apps leave
   through the normal connection while the rest of the system stays on WARP.
 - **Git-managed plugin.** Repo root is the plugin; `install.sh` installs,
-  updates and uninstalls it like FlyEQ, and the old standalone script is
-  removed automatically when upgrading.
+  updates and uninstalls it as a git-managed Omarchy plugin, and the old
+  standalone script is removed automatically when upgrading.
 
 ## Requirements
 
