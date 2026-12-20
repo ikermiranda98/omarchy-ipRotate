@@ -31,6 +31,8 @@ drives internally.
 - **Applications outside WARP.** Any app from the menu, including Google
   Chrome, can be excluded or included in hot. Changes apply immediately, also
   to already-open apps, without reconnecting or rotating WARP.
+- **Nothing excluded on a fresh install.** Chrome and every other app stay on
+  WARP until you exclude them from the panel.
 - **Search and keyboard.** The search field receives focus when the panel
   opens, shows a visible caret, filters as you type, and moves selection with
   `↑`/`↓`; `Enter` toggles the selected app and `Esc` clears the query (a

@@ -18,9 +18,11 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 TARGET="$CONFIG_HOME/omarchy/plugins/$PLUGIN_ID"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/warp-rotate"
 LEGACY_SCRIPT="$BIN_DIR/omarchy-rotate.sh"
 UNINSTALL=0
 ASSUME_YES=0
+FRESH_INSTALL=0
 
 for arg in "$@"; do
   case "$arg" in
@@ -124,11 +126,20 @@ if [[ -e "$TARGET" ]]; then
 else
   say "Installing $PLUGIN_ID from $REPO_URL"
   omarchy plugin add "$REPO_URL" --enable --yes
+  FRESH_INSTALL=1
 fi
 
 if ! plugin_enabled; then
   say "Enabling $PLUGIN_ID"
   omarchy plugin enable "$PLUGIN_ID" --section right
+fi
+
+if (( FRESH_INSTALL )); then
+  # First install starts with every app, including Chrome, inside WARP.
+  # Write explicit empty preferences without overwriting legacy user choices.
+  mkdir -p "$STATE_DIR"
+  [[ -e "$STATE_DIR/chrome-bypass" ]] || printf 'off\n' >"$STATE_DIR/chrome-bypass"
+  [[ -e "$STATE_DIR/excluded-apps" ]] || : >"$STATE_DIR/excluded-apps"
 fi
 
 if [[ -e "$LEGACY_SCRIPT" ]]; then
