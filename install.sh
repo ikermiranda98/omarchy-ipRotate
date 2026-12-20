@@ -95,13 +95,15 @@ if [[ -e "$TARGET" ]]; then
     fi
   else
     say "Replacing legacy non-git install with a git-managed plugin"
-    legacy_backup="$TARGET.legacy.$$"
+    backup_root=$(mktemp -d "${TMPDIR:-/tmp}/omarchy-rotate.legacy.XXXXXX")
+    legacy_backup="$backup_root/plugin"
     mv "$TARGET" "$legacy_backup"
     if ! omarchy plugin add "$REPO_URL" --enable --yes; then
       mv "$legacy_backup" "$TARGET"
+      rm -rf "$backup_root"
       fail "could not add $PLUGIN_ID from $REPO_URL"
     fi
-    rm -rf "$legacy_backup"
+    rm -rf "$backup_root"
   fi
 else
   say "Installing $PLUGIN_ID from $REPO_URL"
