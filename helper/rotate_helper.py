@@ -46,7 +46,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-VERSION = "3.0.1"
+VERSION = "2.0.0"
 FAST_BACKGROUND = 8.0
 FAST_FOREGROUND = 3.0
 STATUS_TIMEOUT = 20
