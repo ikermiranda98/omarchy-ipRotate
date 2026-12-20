@@ -1,4 +1,6 @@
-# omarchy-rotate
+# omarchy-ipRotate
+
+> Repositorio: `omarchy-ipRotate`. El identificador interno del plugin (`omarchy-rotate`), el script (`omarchy-rotate.sh`) y las rutas instaladas se mantienen para conservar la compatibilidad.
 
 Rotador de IP de salida de **Cloudflare WARP** para **Omarchy / Arch Linux**, con exclusión selectiva en caliente de **Google Chrome** y de **cualquier aplicación** del menú, y con un **widget nativo para la barra de Omarchy**.
 
