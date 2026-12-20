@@ -10,7 +10,7 @@ WARP conserva el egress IPv4 del colo y cambia el IPv6 al reconectar. Este scrip
 - Bloqueo IPv4 persistente en el túnel para forzar IPv6, con watchdog que lo retira si el túnel pierde IPv6.
 - Enfriamiento entre rotaciones (`COOLDOWN`) y enfriamiento profundo entre re-registros.
 - Diagnóstico con `--status` y salida JSON para integraciones (`--status --json`, `--list-apps --json`).
-- **Widget de barra de Omarchy** (`omarchy-rotate`): estado de WARP, botón para rotar, encender/apagar WARP y lista buscable con interruptores para excluir o incluir cualquier aplicación en caliente. Sin comandos de terminal para el uso diario.
+- **Widget de barra de Omarchy (`ipRotate`)**: estado de WARP, botón para rotar, encender/apagar WARP y lista buscable con interruptores para excluir o incluir cualquier aplicación en caliente. Sin comandos de terminal para el uso diario.
 - **Exclusión de apps** de WARP mediante `cgroup v2` + `nftables`, aplicable en caliente:
   - Cada app excluida sale por la conexión normal (no por WARP).
   - El resto del sistema y opencode siguen saliendo por WARP IPv6.
@@ -49,12 +49,12 @@ Volver a ejecutar `./install.sh` actualiza el script y el widget sin tocar tus p
 
 Uso del widget:
 
-- En la barra aparece un escudo; junto a él, el número de apps excluidas. Si WARP no está conectado, el escudo se muestra en color urgente.
-- Al hacer clic se abre el panel **WARP Rotate**:
-  - cabecera con estado, botón de refrescar y estado del bloqueo IPv4;
-  - dirección de salida actual (IPv6 o IPv4);
-  - botón **Rotar IP** (rota al momento, ignorando el enfriamiento) y botón **Apagar/Encender WARP**;
-  - buscador y lista de aplicaciones con interruptores: activadas quedan fuera de WARP; los cambios se aplican en caliente, también a apps abiertas. El buscador recibe el foco al abrir el panel, muestra el cursor de escritura y permite filtrar escribiendo; con `↑`/`↓` se elige una coincidencia, `Enter` activa o desactiva la app seleccionada y `Esc` limpia la búsqueda (un segundo `Esc` cierra el panel).
+- En la barra aparece el icono de nube de **ipRotate**, con el número de apps excluidas como insignia superpuesta en la esquina inferior derecha mientras WARP está conectado. Si WARP no está conectado, el icono cambia a nube desconectada y se muestra en color urgente.
+- Al hacer clic se abre el panel **ipRotate**:
+  - cabecera en una sola fila: icono, nombre con estado, botón de rotar (solo icono) y botón de apagar (solo icono, visible cuando WARP está encendido), más el estado del bloqueo IPv4 y la dirección de salida actual;
+  - el botón de rotar enciende WARP si estaba apagado y rota la IP al momento;
+  - buscador y lista de aplicaciones con interruptores, con las apps excluidas primero y el resto en orden alfabético: activadas quedan fuera de WARP; los cambios se aplican en caliente, también a apps abiertas. El buscador recibe el foco al abrir el panel, muestra el cursor de escritura y permite filtrar escribiendo; con `↑`/`↓` se elige una coincidencia, `Enter` activa o desactiva la app seleccionada y `Esc` limpia la búsqueda (un segundo `Esc` cierra el panel).
+  - el estado y la lista se actualizan automáticamente al abrir el panel y tras cada acción (no hay botón de refrescar).
 - También se puede abrir/cerrar desde IPC: `omarchy-shell omarchy-rotate open|close|toggle|refresh|rotate`.
 
 ### Script en terminal

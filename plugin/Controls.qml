@@ -4,7 +4,7 @@ import qs.Commons
 import qs.Ui
 import qs.Commons as Commons
 
-// Popup content for the WARP Rotate bar widget. Kept separate from
+// Popup content for the ipRotate bar widget. Kept separate from
 // BarWidget.qml so it can be rendered for screenshots and validation.
 Item {
   id: root
@@ -12,6 +12,7 @@ Item {
   property var backend: null
   property string filterText: ""
   property int selectedIndex: 0
+  property string selectedId: ""
   property bool navActive: false
   readonly property alias searchFocusItem: filterInput
 
@@ -159,20 +160,50 @@ Item {
   function resetSearch() {
     root.filterText = ""
     root.selectedIndex = 0
+    root.selectedId = ""
     root.navActive = false
     filterInput.text = ""
   }
 
   function moveSelection(delta) {
-    var count = root.filteredApps.length
+    var list = root.filteredApps
+    var count = list.length
     if (count === 0) {
       root.selectedIndex = 0
+      root.selectedId = ""
       return
     }
     var next = Math.max(0, Math.min(count - 1, root.selectedIndex + delta))
     root.selectedIndex = next
+    root.selectedId = String(list[next].id || "")
     root.navActive = true
     root.ensureSelectedVisible(next)
+  }
+
+  function syncSelection() {
+    var list = root.filteredApps
+    if (list.length === 0) {
+      root.selectedIndex = 0
+      root.selectedId = ""
+      return
+    }
+    var found = -1
+    if (root.selectedId !== "") {
+      for (var i = 0; i < list.length; i++) {
+        if (String(list[i].id || "") === root.selectedId) {
+          found = i
+          break
+        }
+      }
+    }
+    if (found === -1) {
+      root.selectedIndex = Math.max(0, Math.min(root.selectedIndex, list.length - 1))
+      root.selectedId = String(list[root.selectedIndex].id || "")
+    } else {
+      root.selectedIndex = found
+      if (root.selectionVisible)
+        root.ensureSelectedVisible(found)
+    }
   }
 
   function ensureSelectedVisible(index) {
@@ -201,20 +232,19 @@ Item {
     if (root.selectedIndex < 0 || root.selectedIndex >= list.length)
       return
     var app = list[root.selectedIndex]
+    root.selectedId = String(app.id || "")
     root.backend.setAppExcluded(app.id, !app.excluded)
     root.focusSearch()
   }
 
   onFilterTextChanged: {
     root.selectedIndex = 0
+    root.selectedId = ""
     root.navActive = false
     appsFlick.contentY = 0
   }
 
-  onFilteredAppsChanged: {
-    if (root.selectedIndex >= root.filteredApps.length)
-      root.selectedIndex = Math.max(0, root.filteredApps.length - 1)
-  }
+  onFilteredAppsChanged: root.syncSelection()
 
   function appName(id) {
     if (!id)
@@ -287,13 +317,15 @@ Item {
       width: flick.width
       spacing: Style.space(10)
 
-      Row {
+      Item {
         id: headerRow
         width: parent.width
-        spacing: Style.space(10)
+        height: Math.max(badge.height, nameColumn.implicitHeight, rotateButton.implicitHeight, powerButton.visible ? powerButton.implicitHeight : 0)
 
         BorderSurface {
           id: badge
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
           width: Style.space(44)
           height: Style.space(44)
           radius: Style.cornerRadius
@@ -303,7 +335,7 @@ Item {
           Text {
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: root.connected ? "󰒘" : root.hasStatus ? "󰻌" : "󰒘"
+            text: root.connected || !root.hasStatus ? "󰅟" : "󰅤"
             color: root.connected ? root.accent : root.hasStatus ? root.urgent : root.dim
             font.family: Style.font.family
             font.pixelSize: Style.font.display
@@ -311,9 +343,13 @@ Item {
         }
 
         Column {
-          width: parent.width - badge.width - refreshButton.width - parent.spacing * 2
-          spacing: Style.space(3)
+          id: nameColumn
+          anchors.left: badge.right
+          anchors.leftMargin: Style.space(10)
+          anchors.right: rotateButton.left
+          anchors.rightMargin: Style.space(10)
           anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(3)
 
           Text {
             width: parent.width
@@ -352,33 +388,10 @@ Item {
         }
 
         Button {
-          id: refreshButton
-          anchors.verticalCenter: parent.verticalCenter
-          iconText: "󰑐"
-          bordered: true
-          foreground: root.fg
-          accent: root.accent
-          tooltipText: strings.t("tooltip.refresh")
-          enabled: !root.busy && !root.refreshing && !!root.backend
-          opacity: enabled ? 1 : 0.45
-          iconSpinning: root.refreshing || (root.busy && root.backend && root.backend.busyAction === "rotate")
-          onClicked: {
-            if (root.backend)
-              root.backend.refreshFull()
-            root.focusSearch()
-          }
-        }
-      }
-
-      Row {
-        id: actionRow
-        width: parent.width
-        spacing: Style.space(8)
-
-        Button {
           id: rotateButton
-          width: (parent.width - parent.spacing) / 2
-          text: strings.t("action.rotate")
+          anchors.right: powerButton.visible ? powerButton.left : parent.right
+          anchors.rightMargin: powerButton.visible ? Style.space(8) : 0
+          anchors.verticalCenter: parent.verticalCenter
           iconText: "󰁪"
           bordered: true
           foreground: root.fg
@@ -396,19 +409,19 @@ Item {
 
         Button {
           id: powerButton
-          width: (parent.width - parent.spacing) / 2
-          text: root.powerOn ? strings.t("action.off") : strings.t("action.on")
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          visible: root.hasStatus && root.powerOn
           iconText: "󰐥"
           bordered: true
-          selected: root.hasStatus && !root.powerOn
           foreground: root.fg
           accent: root.accent
           tooltipText: strings.t("action.power.tooltip")
-          enabled: root.hasStatus && !root.busy && root.scriptAvailable
+          enabled: !root.busy && root.scriptAvailable
           opacity: enabled ? 1 : 0.45
           onClicked: {
             if (root.backend)
-              root.backend.power(!root.powerOn)
+              root.backend.power(false)
             root.focusSearch()
           }
         }

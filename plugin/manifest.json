@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "omarchy-rotate",
-  "name": "WARP Rotate",
+  "name": "ipRotate",
   "version": "1.0.0",
   "author": "ikermiranda98",
   "homepage": "https://github.com/ikermiranda98/omarchy-rotate",
@@ -13,7 +13,7 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "WARP Rotate",
+    "displayName": "ipRotate",
     "description": "Control Cloudflare WARP power and IP rotation, and exclude apps from WARP in hot",
     "category": "Network",
     "allowMultiple": false,

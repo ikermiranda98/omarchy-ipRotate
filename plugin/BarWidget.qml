@@ -3,8 +3,8 @@ import qs.Commons
 import qs.Ui
 import qs.Commons as Commons
 
-// Menu-bar entry for WARP Rotate: a shield that opens the WARP card on click.
-// Shows the excluded-app count next to the shield while WARP is connected.
+// Menu-bar entry for ipRotate: a cloud that opens the ipRotate card on click.
+// Shows the excluded-app count as a badge on the icon while WARP is connected.
 BarWidget {
   id: root
   moduleName: "omarchy-rotate"
@@ -16,7 +16,7 @@ BarWidget {
   readonly property bool connected: status.warp_connected === true
   readonly property bool serviceActive: status.service_active === true
   readonly property int excludedCount: typeof status.excluded_count === "number" ? status.excluded_count : 0
-  readonly property string barGlyph: (!statusLoaded || connected) ? "󰒘" : "󰻌"
+  readonly property string barGlyph: (!statusLoaded || connected) ? "󰅟" : "󰅤"
 
   function close() {
     popupOpen = false
@@ -72,13 +72,7 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     centerFigures: false
-    text: {
-      if (root.bar && root.bar.vertical)
-        return root.barGlyph
-      if (root.statusLoaded && root.connected && root.excludedCount > 0)
-        return root.barGlyph + " " + Commons.I18n.formatNumber(root.excludedCount)
-      return root.barGlyph
-    }
+    text: root.barGlyph
     active: root.statusLoaded && !root.connected
     tooltipText: {
       if (!backend.ready || !root.statusLoaded)
@@ -99,6 +93,30 @@ BarWidget {
     }
     onPressed: function(mouseButton) {
       root.togglePopup()
+    }
+  }
+
+  BorderSurface {
+    id: countBadge
+    visible: root.statusLoaded && root.connected && root.excludedCount > 0
+    anchors.right: parent.right
+    anchors.bottom: parent.bottom
+    width: Math.max(height, countBadgeText.implicitWidth + Style.space(4))
+    height: Math.max(Style.space(11), countBadgeText.implicitHeight)
+    radius: height / 2
+    color: Commons.Color.accent
+    borderSpec: Border.flat(Commons.Color.popups.background, 1)
+    z: 2
+
+    Text {
+      id: countBadgeText
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: root.excludedCount > 99 ? "99+" : Commons.I18n.formatNumber(root.excludedCount)
+      color: Commons.Color.popups.background
+      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+      font.pixelSize: Math.max(7, Style.font.caption - 2)
+      font.bold: true
     }
   }
 

@@ -236,7 +236,7 @@ class Runner:
             })
             if len(items) >= MAX_APPS:
                 break
-        items.sort(key=lambda a: (a["name"].casefold(), a["id"].casefold()))
+        items.sort(key=lambda a: (not a["excluded"], a["name"].casefold(), a["id"].casefold()))
         self.clear_error()
         return items
 
