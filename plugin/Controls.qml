@@ -11,6 +11,7 @@ Item {
 
   property var backend: null
   property string filterText: ""
+  readonly property alias searchFocusItem: filterInput
 
   readonly property var status: (backend && backend.status) ? backend.status : ({})
   readonly property bool hasStatus: backend ? !!backend.statusLoaded : false
@@ -141,6 +142,15 @@ Item {
   implicitHeight: Math.min(contentColumn.implicitHeight, Style.space(620))
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  function focusSearch() {
+    filterInput.forceActiveFocus()
+  }
+
+  function resetSearch() {
+    root.filterText = ""
+    filterInput.text = ""
+  }
 
   function appName(id) {
     if (!id)
@@ -532,6 +542,12 @@ Item {
           color: Style.normalFillFor(root.fg, root.accent)
           borderSpec: Border.controlSpec(filterInput.activeFocus ? "focus" : "normal", root.fg, root.accent)
 
+          MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            onPressed: root.focusSearch()
+          }
+
           Text {
             id: searchIcon
             anchors.left: parent.left
@@ -551,7 +567,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: Style.spacing.rowPaddingX
             anchors.verticalCenter: parent.verticalCenter
-            focus: false
+            focus: true
             color: root.fg
             selectionColor: root.accent
             selectedTextColor: Commons.Color.popups.background

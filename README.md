@@ -214,7 +214,7 @@ COOLDOWN=60 ./omarchy-rotate.sh --quiet
 - `~/.config/omarchy/plugins/omarchy-rotate/` contiene un `manifest.json` (`bar-widget`), `BarWidget.qml`, `Backend.qml`, `Controls.qml`, el helper Python `helper/rotate_helper.py` y traducciones `i18n/en.json` / `i18n/es.json`.
 - El helper es un proceso Python persistente que habla JSON por líneas con QML; ejecuta `omarchy-rotate.sh` con `WARP_ROTATE_NO_TTY=1` y `NOTIFY=0` (sin abrir terminal ni duplicar notificaciones).
 - El estado local se refresca cada pocos segundos; el estado completo con sondas de egress y la lista de apps se actualizan al abrir el panel, al refrescar y tras cada acción.
-- La interfaz usa los componentes nativos de Omarchy (`BarWidget`, `WidgetButton`, `PopupCard`, `Button`, `Toggle`, `FilterInput`, `BorderSurface`, `WheelScroll`), los tokens del tema activo, movimiento y textos en inglés/español.
+- La interfaz usa los componentes nativos de Omarchy (`BarWidget`, `WidgetButton`, `KeyboardPanel`, `Button`, `Toggle`, `FilterInput`, `BorderSurface`, `WheelScroll`), los tokens del tema activo, movimiento y textos en inglés/español. El panel toma el foco del teclado al abrirse, de modo que la búsqueda de aplicaciones se puede escribir directamente.
 
 ## Archivos instalados
 

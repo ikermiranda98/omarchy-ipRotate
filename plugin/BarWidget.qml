@@ -18,7 +18,9 @@ BarWidget {
   readonly property int excludedCount: typeof status.excluded_count === "number" ? status.excluded_count : 0
   readonly property string barGlyph: (!statusLoaded || connected) ? "󰒘" : "󰻌"
 
-  function close() { popupOpen = false }
+  function close() {
+    popupOpen = false
+  }
 
   function open() {
     popupOpen = true
@@ -48,9 +50,20 @@ BarWidget {
     id: backend
   }
 
+  Timer {
+    id: focusSearchTimer
+    interval: 160
+    onTriggered: {
+      if (root.popupOpen)
+        controls.focusSearch()
+    }
+  }
+
   onPopupOpenChanged: {
     if (popupOpen)
       backend.clearResult()
+    else
+      controls.resetSearch()
     backend.setForeground(popupOpen)
   }
 
@@ -89,14 +102,22 @@ BarWidget {
     }
   }
 
-  PopupCard {
+  KeyboardPanel {
     id: popup
     anchorItem: root
     bar: root.bar
     owner: root
     open: root.popupOpen
+    focusTarget: controls.searchFocusItem
     contentWidth: popup.fittedContentWidth(Style.space(380))
     contentHeight: popup.fittedContentHeight(controls.implicitHeight, Style.space(680))
+
+    onOpenChanged: {
+      if (open)
+        focusSearchTimer.restart()
+      else
+        focusSearchTimer.stop()
+    }
 
     Controls {
       id: controls
