@@ -101,7 +101,7 @@ BarWidget {
     visible: root.statusLoaded && root.connected && root.excludedCount > 0
     anchors.right: parent.right
     anchors.bottom: parent.bottom
-    anchors.rightMargin: Style.space(1)
+    anchors.rightMargin: Style.space(7)
     anchors.bottomMargin: Style.space(4)
     textFormat: Text.PlainText
     text: root.excludedCount > 99 ? "99+" : Commons.I18n.formatNumber(root.excludedCount)
