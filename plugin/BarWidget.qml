@@ -99,9 +99,9 @@ BarWidget {
   Text {
     id: countOverlay
     visible: root.statusLoaded && root.connected && root.excludedCount > 0
-    anchors.left: parent.left
+    anchors.right: parent.right
     anchors.bottom: parent.bottom
-    anchors.leftMargin: Style.space(1)
+    anchors.rightMargin: Style.space(1)
     anchors.bottomMargin: Style.space(4)
     textFormat: Text.PlainText
     text: root.excludedCount > 99 ? "99+" : Commons.I18n.formatNumber(root.excludedCount)
