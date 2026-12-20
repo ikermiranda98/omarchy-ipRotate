@@ -1,0 +1,57 @@
+import json
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+MANIFEST = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+
+
+class ManifestTests(unittest.TestCase):
+    def test_manifest_describes_the_bar_widget(self):
+        self.assertEqual(MANIFEST["schemaVersion"], 1)
+        self.assertEqual(MANIFEST["id"], "omarchy-rotate")
+        self.assertEqual(MANIFEST["name"], "ipRotate")
+        self.assertRegex(MANIFEST["version"], r"^\d+\.\d+\.\d+$")
+        self.assertEqual(
+            MANIFEST["homepage"],
+            "https://github.com/ikermiranda98/omarchy-ipRotate",
+        )
+        self.assertIn("bar-widget", MANIFEST["kinds"])
+        entry = MANIFEST["entryPoints"]["barWidget"]
+        self.assertEqual(entry, "BarWidget.qml")
+        self.assertTrue((ROOT / entry).is_file())
+        self.assertEqual(MANIFEST["barWidget"]["displayName"], "ipRotate")
+        self.assertEqual(MANIFEST["barWidget"]["category"], "Network")
+
+
+class LayoutTests(unittest.TestCase):
+    def test_required_plugin_files_exist_and_are_executable(self):
+        for path in (
+            "Backend.qml", "BarWidget.qml", "Controls.qml",
+            "helper/rotate_helper.py", "helper/omarchy-rotate.sh",
+            "i18n/en.json", "i18n/es.json", "install.sh",
+            "packaging/omarchy-rotate.desktop", "packaging/omarchy-rotate.svg",
+            "README.md", "LICENSE", "NOTICE",
+        ):
+            self.assertTrue((ROOT / path).is_file(), path)
+        for path in ("helper/rotate_helper.py", "helper/omarchy-rotate.sh", "install.sh"):
+            self.assertTrue((ROOT / path).stat().st_mode & 0o111, path)
+
+    def test_launcher_entry_opens_the_widget(self):
+        entry = (ROOT / "packaging" / "omarchy-rotate.desktop").read_text(encoding="utf-8")
+        self.assertIn("Name=ipRotate", entry)
+        self.assertIn("Exec=omarchy-shell omarchy-rotate toggle", entry)
+        self.assertIn("Icon=omarchy-rotate", entry)
+
+    def test_readme_has_the_one_command_install(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "curl -fsSL https://raw.githubusercontent.com/ikermiranda98/"
+            "omarchy-ipRotate/main/install.sh | bash",
+            readme,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Install, update or remove ipRotate for Omarchy.
+# Install, update or remove ipRotate for Omarchy and its app-launcher entry.
 #
 #   curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-ipRotate/main/install.sh | bash
-#   ./install.sh              install or update the plugin
-#   ./install.sh --uninstall  remove the plugin (keeps WARP state and exclusions)
+#   ./install.sh              install/update and add the launcher entry
+#   ./install.sh --uninstall  remove the plugin, entry and icon
 #   ./install.sh --yes        do not ask before uninstalling
 #
-# Safe to run again: a git-managed plugin is updated, the bar widget is enabled
-# when needed, and the old standalone ~/.local/bin/omarchy-rotate.sh is removed.
+# Safe to run again: a git-managed plugin is updated, the .desktop file and
+# icon are rewritten, the bar widget is enabled when needed, and the old
+# standalone ~/.local/bin/omarchy-rotate.sh is removed.
 
 set -euo pipefail
 
 REPO_URL="${IPROTATE_REPO:-https://github.com/ikermiranda98/omarchy-ipRotate.git}"
 PLUGIN_ID="omarchy-rotate"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 TARGET="$CONFIG_HOME/omarchy/plugins/$PLUGIN_ID"
 LEGACY_SCRIPT="$BIN_DIR/omarchy-rotate.sh"
@@ -25,7 +27,7 @@ for arg in "$@"; do
     --uninstall|remove) UNINSTALL=1 ;;
     --yes|-y) ASSUME_YES=1 ;;
     --help|-h)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) printf 'install.sh: unknown option %s\n' "$arg" >&2; exit 2 ;;
@@ -56,6 +58,18 @@ plugin_enabled() {
     jq -e --arg id "$PLUGIN_ID" 'any(.[]; .id == $id and .enabled == true)' >/dev/null 2>&1
 }
 
+remove_entry() {
+  rm -f "$DATA_HOME/applications/$PLUGIN_ID.desktop" \
+        "$DATA_HOME/icons/hicolor/scalable/apps/$PLUGIN_ID.svg"
+}
+
+refresh_desktop() {
+  command -v update-desktop-database >/dev/null 2>&1 &&
+    update-desktop-database "$DATA_HOME/applications" >/dev/null 2>&1 || true
+  command -v gtk-update-icon-cache >/dev/null 2>&1 &&
+    gtk-update-icon-cache -q -t -f "$DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
+}
+
 update_legacy_references() {
   local opencode_plugin="$CONFIG_HOME/opencode/plugin/warp-rotate.ts"
   if [[ -f "$opencode_plugin" ]] && grep -Fq "$LEGACY_SCRIPT" "$opencode_plugin"; then
@@ -66,7 +80,7 @@ update_legacy_references() {
 if (( UNINSTALL )); then
   if (( ! ASSUME_YES )); then
     if [[ -t 0 ]]; then
-      printf 'Remove ipRotate from Omarchy? [y/N] '
+      printf 'Remove ipRotate, its launcher entry and its icon? [y/N] '
       read -r answer || answer=""
       [[ "$answer" =~ ^[Yy]$ ]] || { say "Cancelled."; exit 0; }
     else
@@ -81,6 +95,8 @@ if (( UNINSTALL )); then
     omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
   fi
   rm -f "$LEGACY_SCRIPT"
+  remove_entry
+  refresh_desktop
   say "Removed. Your WARP state and exclusions in ~/.local/state/warp-rotate were kept."
   exit 0
 fi
@@ -121,6 +137,15 @@ if [[ -e "$LEGACY_SCRIPT" ]]; then
   say "Removed old standalone $LEGACY_SCRIPT (the engine now lives inside the plugin)"
 fi
 
+# The launcher entry is only a shortcut: it sends the same IPC call the bar
+# widget already exposes. ipRotate itself stays a bar widget, not a second process.
+install -d "$DATA_HOME/applications" "$DATA_HOME/icons/hicolor/scalable/apps"
+install -m 0644 "$TARGET/packaging/$PLUGIN_ID.desktop" \
+  "$DATA_HOME/applications/$PLUGIN_ID.desktop"
+install -m 0644 "$TARGET/packaging/$PLUGIN_ID.svg" \
+  "$DATA_HOME/icons/hicolor/scalable/apps/$PLUGIN_ID.svg"
+refresh_desktop
+
 VERSION=$(jq -r '.version // "unknown"' "$TARGET/manifest.json")
-say "Installed ipRotate $VERSION. Open the panel with:"
+say "Installed ipRotate $VERSION. Look for ipRotate in the app launcher, or run:"
 say "  omarchy-shell $PLUGIN_ID toggle"

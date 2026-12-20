@@ -1,80 +1,113 @@
-# omarchy-ipRotate
+# ipRotate for Omarchy
 
-Widget nativo para la barra de **Omarchy** que controla **Cloudflare WARP**: muestra el estado, permite rotar la IP, encender/apagar WARP y excluir o incluir aplicaciones en caliente sin tocar la terminal.
+An Omarchy bar widget for Cloudflare WARP: connection state, IPv4 block,
+egress address, IP rotation, power, and per-app exclusion in hot.
 
-> Repositorio: `omarchy-ipRotate`. El identificador interno del plugin (`omarchy-rotate`), el IPC (`omarchy-shell omarchy-rotate`) y el estado guardado se mantienen por compatibilidad. El antiguo script independiente ya no se instala en `~/.local/bin`: ahora es el motor interno del plugin.
+It is a bar widget, not a standalone window: it loads inside `omarchy-shell`
+at login. The installer also adds an **ipRotate** entry to the app launcher,
+which is only a shortcut that opens the same popup.
 
-## Características
+This repository **is** the Omarchy plugin: `manifest.json`, the QML files,
+`helper/` and `i18n/` live at the root and are installed as a git-managed
+checkout in `~/.config/omarchy/plugins/omarchy-rotate/`. The old standalone
+`omarchy-rotate.sh` is no longer installed in `~/.local/bin`; it is now the
+bundled engine at `helper/omarchy-rotate.sh` that the widget's Python helper
+drives internally.
 
-- **Widget `ipRotate` en la barra**: icono de planeta (conectado o desconectado en color urgente) y número de apps excluidas en la esquina inferior derecha del icono, con la base alineada.
-- **Panel compacto (380 px)** con cabecera en una fila: icono, nombre con estado, botón de rotar y botón de apagar (solo iconos, con tooltip). El botón de apagar solo aparece cuando WARP está encendido.
-- **Rotar IP**: enciende WARP si estaba apagado y rota la IP al momento comprobando la IPv6 de salida.
-- **Apagar**: apaga WARP y retira el bloqueo IPv4.
-- **Exclusión de apps en caliente** desde el panel: cualquier app del menú, incluidas Chrome, puede salir por la conexión normal sin cerrar la aplicación ni reconectar WARP.
-- **Buscador** con cursor visible, foco automático y navegación por teclado (`↑`/`↓`, `Enter`, `Esc`).
-- **Lista ordenada**: apps excluidas primero y el resto en orden alfabético, también al buscar; la selección de teclado sigue a la misma app al reordenarse.
-- **Actualización automática**: refresco completo al abrir el panel y tras cada acción, refresco local periódico e IPC `refresh`.
-- **Sin botón de refrescar** y sin dependencias de interfaz externas: QML nativo de Omarchy, tokens del tema activo, movimiento y traducciones en inglés/español.
-- **Rotación de WARP** con bloqueo IPv4 en el túnel para forzar IPv6, comprobación real de la IP antes/después, watchdog y enfriamientos (`COOLDOWN`, `DEEP_COOLDOWN`).
-- **Exclusión de apps** mediante `cgroup v2` + `nftables`, con migración en caliente de procesos ya abiertos.
+## What works
 
-## Requisitos
+- **Bar entry with planet icon.** The planet is shown connected or
+  disconnected (urgent color). When WARP is connected and apps are excluded,
+  the excluded count is drawn small in the bottom-right corner of the icon,
+  with its bottom aligned to the icon and respecting the bar margins.
+- **One-row compact panel (380 px).** Icon, name with live status, rotate
+  button and power button in a single header row, followed by the IPv4 block
+  state and the current egress address.
+- **Rotate IP.** Rotates the WARP egress IP immediately (ignoring the
+  cooldown) and turns WARP on first if it was off. The button spins while the
+  helper works.
+- **Turn off.** Shown only while WARP is on; turns WARP off and removes the
+  IPv4 block. Both header buttons are icon-only with tooltips.
+- **Applications outside WARP.** Any app from the menu, including Google
+  Chrome, can be excluded or included in hot. Changes apply immediately, also
+  to already-open apps, without reconnecting or rotating WARP.
+- **Search and keyboard.** The search field receives focus when the panel
+  opens, shows a visible caret, filters as you type, and moves selection with
+  `↑`/`↓`; `Enter` toggles the selected app and `Esc` clears the query (a
+  second `Esc` closes the panel).
+- **Excluded-first ordering.** Excluded apps appear first and the rest
+  alphabetically, also inside search results. Deactivating an app returns it
+  to its alphabetical place and keyboard selection follows the same app.
+- **Automatic refresh.** Full status with egress probes and the app list
+  refresh when the panel opens and after every action; local fast status
+  refreshes periodically in the background. There is no refresh button, but
+  IPC `refresh` is available.
+- **Omarchy integration.** Native components (`BarWidget`, `WidgetButton`,
+  `KeyboardPanel`, `Button`, `Toggle`, `TextField`, `BorderSurface`,
+  `WheelScroll`), active theme tokens, motion, English/Spanish translations,
+  and an app-launcher shortcut installed by `install.sh`.
+- **WARP rotation core.** Blocks IPv4 inside the tunnel so egress uses IPv6,
+  reconnects in levels, verifies that the egress IP really changed, keeps a
+  watchdog that lifts the block if IPv6 is lost, and honors cooldowns.
+- **Hot app exclusion.** Uses `cgroup v2` plus `nftables`; excluded apps leave
+  through the normal connection while the rest of the system stays on WARP.
+- **Git-managed plugin.** Repo root is the plugin; `install.sh` installs,
+  updates and uninstalls it like FlyEQ, and the old standalone script is
+  removed automatically when upgrading.
 
-- Arch Linux u Omarchy con `omarchy-shell`, `jq`, `git` y `python3`.
-- `bash`, `systemd`, `nftables`, `curl`, `sudo` y Cloudflare WARP (`warp-cli` / `warp-svc`).
-- Opcional: `gum`, `notify-send` y Google Chrome.
+## Requirements
 
-El widget y su motor se ejecutan como tu usuario normal; nunca como root.
+- Omarchy with `omarchy-shell`, `jq`, `git` and `python3` (all part of a
+  normal Omarchy install).
+- `bash`, `systemd`, `nftables`, `curl`, `sudo` and Cloudflare WARP
+  (`warp-cli` / `warp-svc`).
+- Optional: `gum` for prompts, `notify-send` for error notifications, and
+  Google Chrome for Chrome exclusion.
 
-## Instalación
+Run the widget as your normal user; never as root. The engine asks for `sudo`
+only for the system operations that need it.
 
-Un solo comando instala el plugin, lo deja gestionado por git y activa el widget en la barra:
+## Install
+
+One command installs the plugin as a git checkout, enables the bar widget and
+adds the app-launcher entry:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-ipRotate/main/install.sh | bash
 ```
 
-O directamente con el gestor de plugins de Omarchy:
+Or do the two steps yourself:
 
 ```bash
 omarchy plugin add https://github.com/ikermiranda98/omarchy-ipRotate --enable --yes
+~/.config/omarchy/plugins/omarchy-rotate/install.sh
 ```
 
-El plugin se instala en `~/.config/omarchy/plugins/omarchy-rotate/` como checkout git. También puedes ejecutar `./install.sh` desde una copia local del repositorio; el instalador:
+There is no separate daemon or autostart entry: the widget is part of the
+shell, so it starts with the desktop session. The **ipRotate** entry in the app
+launcher is just a shortcut to the popup. Click the planet icon, the launcher
+entry, or run `omarchy-shell omarchy-rotate toggle`.
 
-- instala o actualiza el plugin con `omarchy plugin add` / `omarchy plugin update`;
-- activa el widget en la barra si no lo estaba;
-- elimina el antiguo `~/.local/bin/omarchy-rotate.sh`, ya innecesario;
-- no toca tus preferencias de posición en la barra, tus exclusiones ni el estado de WARP.
-
-No modifica archivos dentro de `/usr/share/omarchy/`.
-
-### Actualizar y quitar
+### Update and remove
 
 ```bash
-~/.config/omarchy/plugins/omarchy-rotate/install.sh              # actualizar
-~/.config/omarchy/plugins/omarchy-rotate/install.sh --uninstall  # quitar (pide confirmación)
+~/.config/omarchy/plugins/omarchy-rotate/install.sh              # update
+~/.config/omarchy/plugins/omarchy-rotate/install.sh --uninstall  # remove
 ```
 
-Equivalentes manuales:
+`--uninstall` removes the plugin, its launcher entry and icon, and the legacy
+standalone script, but keeps your WARP state and exclusions in
+`~/.local/state/warp-rotate/`. It asks first; add `--yes` for a script. The
+equivalent manual commands are:
 
 ```bash
 omarchy plugin update omarchy-rotate --yes
 omarchy plugin remove omarchy-rotate --yes
+rm -f ~/.local/share/applications/omarchy-rotate.desktop \
+      ~/.local/share/icons/hicolor/scalable/apps/omarchy-rotate.svg
 ```
 
-`--uninstall` retira el plugin y el script legado, pero conserva tu estado y exclusiones en `~/.local/state/warp-rotate/`.
-
-## Uso del widget
-
-- En la barra aparece el icono de planeta de **ipRotate**. Si hay apps excluidas y WARP está conectado, el número se muestra en pequeño en la esquina inferior derecha del icono, respetando los márgenes de la barra. Si WARP no está conectado, el icono cambia a planeta desconectado y se muestra en color urgente.
-- Al hacer clic se abre el panel **ipRotate**:
-  - cabecera en una sola fila: icono, nombre con estado, botón de rotar (solo icono) y botón de apagar (solo icono, visible cuando WARP está encendido), más el estado del bloqueo IPv4 y la dirección de salida actual;
-  - el botón de rotar enciende WARP si estaba apagado y rota la IP al momento;
-  - buscador y lista de aplicaciones con interruptores, con las apps excluidas primero y el resto en orden alfabético. El buscador recibe el foco al abrir el panel y permite filtrar escribiendo; con `↑`/`↓` se elige una coincidencia, `Enter` activa o desactiva la app seleccionada y `Esc` limpia la búsqueda (un segundo `Esc` cierra el panel);
-  - el estado y la lista se actualizan automáticamente al abrir el panel y tras cada acción.
-
-### IPC
+### From a script or a hotkey
 
 ```bash
 omarchy-shell omarchy-rotate toggle
@@ -84,86 +117,141 @@ omarchy-shell omarchy-rotate refresh
 omarchy-shell omarchy-rotate rotate
 ```
 
-## Variables de entorno
+## Environment variables
 
-El motor interno acepta las mismas variables que el antiguo script:
+The internal engine accepts the same environment variables as before:
 
 ```bash
-COOLDOWN=300        # segundos mínimos entre rotaciones
-DEEP_COOLDOWN=900   # segundos mínimos entre re-registros
-TRIES=8             # reconexiones por nivel
-TIMEOUT=25          # segundos máximos esperando "Connected"
-WARP_MTU=1280       # MTU del túnel (1280-1500)
-NOTIFY=0            # desactiva notificaciones de error
-AUTO_SUDOERS=0      # no instalar la regla sudo automáticamente
-KILL_SOCKETS=0      # no cortar las conexiones de opencode al rotar
-KILL_ALL=1          # cortar todas las HTTPS (:443) si opencode no tiene conexiones
-POST_ROTATE_CMD=    # comando a ejecutar tras rotar
-OMARCHY_ROTATE_SCRIPT=/ruta/omarchy-rotate.sh  # sobrescribe el motor interno del helper
+COOLDOWN=300        # seconds between rotations
+DEEP_COOLDOWN=900   # seconds between re-registrations
+TRIES=8             # reconnects per level
+TIMEOUT=25          # seconds waiting for "Connected"
+WARP_MTU=1280       # tunnel MTU (1280-1500)
+NOTIFY=0            # disable error notifications
+AUTO_SUDOERS=0      # do not install the sudoers rule automatically
+KILL_SOCKETS=0      # do not cut opencode connections while rotating
+KILL_ALL=1          # cut all HTTPS (:443) if opencode has no connections
+POST_ROTATE_CMD=    # command to run after rotating
+OMARCHY_ROTATE_SCRIPT=/path/omarchy-rotate.sh  # override the helper's bundled engine
 ```
 
-## Cómo funciona
+## Your data
 
-### Widget y plugin
+| Path | Contents |
+| --- | --- |
+| `~/.config/omarchy/plugins/omarchy-rotate/` | Git-managed plugin, QML, helper and bundled engine. |
+| `~/.local/state/warp-rotate/` | State, rotation history, Chrome preference, excluded apps and `.desktop` backups. |
+| `~/.local/share/warp-rotate/warp-bypass-launch` | Launcher for generic excluded apps. |
+| `~/.local/share/applications/google-chrome.desktop` and `com.google.Chrome.desktop` | Chrome overrides when Chrome exclusion is managed. |
+| `~/.local/share/applications/<app>.desktop` | Overrides only for generic excluded apps. |
+| `~/.local/share/applications/omarchy-rotate.desktop` | App-launcher shortcut to the widget popup. |
+| `~/.config/systemd/user/omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf` | User drop-in for Chrome bypass. |
+| `~/.config/opencode/plugin/warp-rotate.ts` | Optional opencode quota-rotation plugin, regenerated when it exists. |
 
-- El repositorio **es** el plugin de Omarchy: `manifest.json`, `BarWidget.qml`, `Backend.qml`, `Controls.qml`, `helper/` e `i18n/` viven en la raíz y se instalan como checkout git en `~/.config/omarchy/plugins/omarchy-rotate/`.
-- `helper/rotate_helper.py` es un proceso Python persistente que habla JSON por líneas con QML y ejecuta el motor interno `helper/omarchy-rotate.sh` con `WARP_ROTATE_NO_TTY=1` y `NOTIFY=0` (sin abrir terminal ni duplicar notificaciones).
-- El estado local se refresca cada pocos segundos; el estado completo con sondas de egress y la lista de apps se actualizan al abrir el panel, al refrescar y tras cada acción.
-- La interfaz usa los componentes nativos de Omarchy (`BarWidget`, `WidgetButton`, `KeyboardPanel`, `Button`, `Toggle`, `TextField`, `BorderSurface`, `WheelScroll`), los tokens del tema activo y textos en inglés/español.
+System files applied on demand by the engine:
 
-### Rotación de WARP
-
-- Bloquea IPv4 en la interfaz del túnel (`table ip warpv4block`), permitiendo DNS y el tráfico marcado por las apps excluidas.
-- Vigila con un watchdog que el túnel conserve IPv6; si lo pierde, retira el bloqueo para evitar quedarse sin red.
-- Fuerza reconexiones de WARP por niveles y comprueba que la IP IPv6 de salida cambió realmente.
-- Guarda estado e historial en `~/.local/state/warp-rotate/`.
-
-### Exclusión de apps (Chrome y genéricas)
-
-- Cada app excluida se lanza dentro de `chromebypass.slice` mediante un wrapper de `systemd-run`; las apps genéricas usan un override de su `.desktop` y Chrome su lanzador propio.
-- Una tabla `nftables` (`inet chrome_bypass`) marca los paquetes de esa slice y hace `masquerade` para que salgan por la conexión normal.
-- Si la exclusión está activa, una tabla `ip warpv4block` acepta el tráfico marcado antes de rechazar IPv4 en el túnel.
-- El servicio `chromebypass-watch.service` mantiene las reglas de aceptación en la tabla `inet cloudflare-warp` que WARP borra y recrea al conectar o recargar su firewall.
-- Al desactivar la última exclusión se retiran las tablas y se limpian las reglas; las apps vuelven a usar WARP con la IP actual sin reconectar.
-- El estado de apps genéricas se guarda en `~/.local/state/warp-rotate/excluded-apps`; Chrome conserva su preferencia propia (`chrome-bypass`, `on`/`off`).
-
-## Archivos instalados
-
-Usuario:
-
-- `~/.config/omarchy/plugins/omarchy-rotate/` (plugin completo, con su motor interno en `helper/omarchy-rotate.sh` y el helper Python)
-- `~/.local/state/warp-rotate/` (estado, preferencia de Chrome, apps excluidas, copias de `.desktop`, historial)
-- `~/.local/share/warp-rotate/warp-bypass-launch` (lanzador de apps genéricas excluidas)
-- `~/.local/share/applications/google-chrome.desktop` y `com.google.Chrome.desktop` (si se gestiona Chrome)
-- `~/.local/share/applications/<app>.desktop` (solo para apps genéricas excluidas)
-- `~/.config/systemd/user/omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf`
-- `~/.config/opencode/plugin/warp-rotate.ts` (si existe el directorio de plugins de opencode)
-
-Sistema (el motor los aplica solo cuando hace falta):
-
-- `/etc/nftables.d/warpv6.nft`
-- `/etc/nftables.d/chromebypass.nft`
-- `/etc/systemd/system/warpv6.service`
-- `/etc/systemd/system/warpv6-watchdog.service`
-- `/etc/systemd/system/chromebypass.service`
-- `/etc/systemd/system/chromebypass-watch.service`
-- `/usr/local/lib/warp-rotate/v6-watchdog.sh`
-- `/usr/local/lib/warp-rotate/chromebypass-watch.sh`
+- `/etc/nftables.d/warpv6.nft`, `/etc/nftables.d/chromebypass.nft`
+- `/etc/systemd/system/warpv6.service`, `warpv6-watchdog.service`
+- `/etc/systemd/system/chromebypass.service`, `chromebypass-watch.service`
+- `/usr/local/lib/warp-rotate/v6-watchdog.sh`, `chromebypass-watch.sh`
 - `/usr/local/bin/chrome-warp-bypass`
 - `/etc/sudoers.d/warp-rotate`
 
-No modifica archivos dentro de `/usr/share/omarchy/`.
+Nothing inside `/usr/share/omarchy/` is modified.
 
-## Verificación
+## Test the backend alone
 
 ```bash
-warp-cli --accept-tos status
-omarchy-shell omarchy-rotate refresh
-
-# IP de salida de WARP (debe ser IPv6 2a09:bac... con warp=on)
-curl -6 -fsS --max-time 8 https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|warp)='
-
-# Ruta de una app excluida (conexión normal, warp=off)
-systemd-run --user --scope --quiet --collect --slice=chromebypass.slice -- \
-  curl -4 -fsS --max-time 8 https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|warp)='
+cd ~/.config/omarchy/plugins/omarchy-rotate/helper
+printf '%s\n' '{"cmd":"fast"}' '{"cmd":"apps"}' '{"cmd":"quit"}' \
+  | python3 rotate_helper.py
 ```
+
+The helper speaks one JSON object per line on stdin/stdout. Add `2>` to see
+diagnostics. The engine can also be inspected directly while debugging:
+
+```bash
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --status
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --status --json --fast
+```
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 -m py_compile helper/*.py
+omarchy plugin validate .
+bash -n install.sh
+bash -n helper/omarchy-rotate.sh
+desktop-file-validate packaging/*.desktop
+```
+
+GitHub Actions runs the Python tests, JSON checks, shell syntax checks and
+desktop-entry validation on every push to `main` and on pull requests.
+
+## How it works
+
+### Widget and plugin
+
+- The repository is the Omarchy plugin: `manifest.json`, `BarWidget.qml`,
+  `Backend.qml`, `Controls.qml`, `helper/` and `i18n/` live at the root.
+- `helper/rotate_helper.py` is a persistent Python process that talks
+  newline-delimited JSON to QML and runs `helper/omarchy-rotate.sh` with
+  `WARP_ROTATE_NO_TTY=1` and `NOTIFY=0` (no terminal, no duplicate
+  notifications).
+- Fast status refreshes every few seconds; full status with egress probes and
+  the app list refresh on open, on `refresh` IPC and after actions.
+- The UI uses native Omarchy components, active theme tokens and English /
+  Spanish translations.
+
+### WARP rotation
+
+- Blocks IPv4 inside the tunnel interface (`table ip warpv4block`), allowing
+  DNS and traffic marked by excluded apps.
+- A watchdog verifies the tunnel keeps IPv6; if lost, it removes the block so
+  the machine does not lose connectivity.
+- Forces WARP reconnects in levels and confirms the IPv6 egress address really
+  changed.
+- State and history live in `~/.local/state/warp-rotate/`.
+
+### App exclusion (Chrome and generic apps)
+
+- Each excluded app launches inside `chromebypass.slice` through a
+  `systemd-run` wrapper; generic apps use a `.desktop` override and Chrome uses
+  its own launcher.
+- An `nftables` table (`inet chrome_bypass`) marks packets from that slice and
+  masquerades them so they leave through the normal connection.
+- When exclusion is active, `ip warpv4block` accepts marked traffic before
+  rejecting IPv4 inside the tunnel.
+- `chromebypass-watch.service` keeps the accept rules in `inet cloudflare-warp`
+  when WARP recreates its firewall on connect or reload.
+- Disabling the last exclusion removes the tables and rules; apps return to
+  WARP with the current IP without reconnecting.
+- Generic app state lives in `~/.local/state/warp-rotate/excluded-apps`; Chrome
+  keeps its own preference in `chrome-bypass` (`on`/`off`).
+
+## Troubleshooting
+
+- **Bar icon is red/urgent:** WARP is disconnected or its service is stopped.
+  Open the panel and press Rotate IP to connect and rotate, or check
+  `warp-cli --accept-tos status`.
+- **No ipRotate entry in the app launcher:** run
+  `~/.config/omarchy/plugins/omarchy-rotate/install.sh`. The entry is only a
+  shortcut; the widget itself loads with the shell at login.
+- **Widget missing after installing:** run `omarchy plugin enable omarchy-rotate`
+  and `omarchy-shell shell rescanPlugins`, or restart the shell with
+  `omarchy restart shell`.
+- **Apps still go through WARP:** verify the app id with the panel search and
+  check the state file and `systemctl is-active chromebypass.service`.
+- **Rotation asks for a password:** run the engine once in a terminal with
+  `--install-sudoers`, or let the helper's first rotation install the limited
+  rule.
+- **QML errors:** check
+  `journalctl --user -u omarchy-shell` or the shell log for `omarchy-rotate`.
+- **State looks stuck:** status and history are under
+  `~/.local/state/warp-rotate/`; removing the state directory resets
+  preferences without touching system files.
+
+## License
+
+GPL-3.0. See `LICENSE` and `NOTICE`.

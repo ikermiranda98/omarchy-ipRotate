@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=ipRotate
+GenericName=Cloudflare WARP IP Rotator
+Comment=Rotate the WARP egress IP and exclude apps from WARP
+Exec=omarchy-shell omarchy-rotate toggle
+Icon=omarchy-rotate
+Terminal=false
+Categories=Network;
+Keywords=WARP;Cloudflare;IP;IPv6;Omarchy;
+StartupNotify=false
