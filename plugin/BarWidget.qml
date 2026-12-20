@@ -102,7 +102,7 @@ BarWidget {
     anchors.left: parent.left
     anchors.bottom: parent.bottom
     anchors.leftMargin: Style.space(1)
-    anchors.bottomMargin: Style.space(1)
+    anchors.bottomMargin: Style.space(4)
     textFormat: Text.PlainText
     text: root.excludedCount > 99 ? "99+" : Commons.I18n.formatNumber(root.excludedCount)
     color: root.bar ? root.bar.barForeground : Commons.Color.foreground
