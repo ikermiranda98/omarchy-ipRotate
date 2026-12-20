@@ -6,8 +6,8 @@
   "tooltip.loading": "ipRotate — reading status…",
   "tooltip.busy": "ipRotate — working…",
   "tooltip.excluded": {
-    "one": "%1 app excluded",
-    "other": "%1 apps excluded"
+    "one": "%1 excluded",
+    "other": "%1 excluded"
   },
   "status.connected": "Connected",
   "status.disconnected": "Disconnected",
@@ -44,17 +44,31 @@
   "busy.off": "Turning WARP off…",
   "busy.app": "Updating %1…",
   "busy.generic": "Working…",
-  "apps.title": "Applications outside WARP",
+  "apps.title": "Apps and plugins outside WARP",
   "apps.count": {
     "one": "%1 excluded",
     "other": "%1 excluded"
   },
   "apps.none": "None excluded",
-  "apps.description": "Enabled apps use your normal connection and do not rotate with WARP.",
-  "apps.searchPlaceholder": "Search applications…",
+  "apps.description": "Enabled apps and plugins use your normal connection and do not rotate with WARP.",
+  "apps.searchPlaceholder": "Search apps and plugins…",
   "apps.empty": "No applications match",
   "apps.loading": "Loading applications…",
   "apps.footer": "Changes apply immediately, including to open applications.",
   "error.helper": "The omarchy-rotate script was not found. Run install.sh or set OMARCHY_ROTATE_SCRIPT.",
-  "error.generic": "Could not read the omarchy-rotate status."
+  "error.generic": "Could not read the omarchy-rotate status.",
+  "details.lastRotation": "Last rotation",
+  "details.never": "Never",
+  "details.cooldown": "Cooldown",
+  "details.ready": "Ready",
+  "details.history": "Rotation history",
+  "details.historyShow": "Show history (%1)",
+  "details.historyHide": "Hide history",
+  "details.historyEmpty": "No rotations yet",
+  "history.ok": "OK",
+  "history.fail": "Failed",
+  "apps.plugin": "Plugin",
+  "apps.filter.all": "All",
+  "apps.filter.excluded": "Excluded",
+  "apps.emptyExcluded": "No apps or plugins excluded"
 }

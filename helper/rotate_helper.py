@@ -16,6 +16,7 @@ Commands (one JSON object per line):
   {"cmd":"rotate"}                       force a WARP IP rotation
   {"cmd":"power","on":true|false}        turn WARP on or off
   {"cmd":"set-app","app":"x.desktop","excluded":true|false}
+  {"cmd":"set-plugin","plugin":"netmojo.omdrop","excluded":true|false}
   {"cmd":"quit"}                         exit
 
 Events:
@@ -38,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -56,6 +58,10 @@ MAX_APPS = 500
 MAX_TEXT = 160
 MAX_DETAIL = 360
 MAX_ID = 255
+MAX_ICON = 256
+PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+BROWSER_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+ICON_RE = re.compile(r"^[A-Za-z0-9._+@:/-]+$")
 
 
 def emit(**kw) -> None:
@@ -89,6 +95,35 @@ def valid_app_id(value) -> bool:
     if any(ch in value for ch in "/\\\0\r\n"):
         return False
     return True
+
+
+def valid_plugin_id(value) -> bool:
+    if not isinstance(value, str):
+        return False
+    if not value or len(value) > 128:
+        return False
+    return bool(PLUGIN_ID_RE.fullmatch(value))
+
+
+def clean_icon(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    if not value or len(value) > MAX_ICON:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return ""
+    if not ICON_RE.fullmatch(value):
+        return ""
+    return value
+
+
+def clean_browser(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = value.strip().lower()
+    if not value or len(value) > 40 or not BROWSER_RE.fullmatch(value):
+        return ""
+    return value
 
 
 class Runner:
@@ -225,17 +260,31 @@ class Runner:
         for entry in raw:
             if not isinstance(entry, dict):
                 continue
-            app_id = clean_text(entry.get("id"), MAX_ID)
-            if not valid_app_id(app_id) or app_id in seen:
+            kind = str(entry.get("kind") or "app")
+            if kind not in ("app", "plugin"):
+                kind = "app"
+            entry_id = clean_text(entry.get("id"), MAX_ID)
+            if kind == "plugin":
+                if not valid_plugin_id(entry_id):
+                    continue
+            else:
+                if not valid_app_id(entry_id):
+                    continue
+            if entry_id in seen:
                 continue
-            seen.add(app_id)
-            name = clean_text(entry.get("name"), MAX_TEXT) or app_id
+            seen.add(entry_id)
+            name = clean_text(entry.get("name"), MAX_TEXT) or entry_id
             comment = clean_text(entry.get("comment"), MAX_TEXT)
+            icon = clean_icon(entry.get("icon"))
+            browser = clean_browser(entry.get("browser"))
             items.append({
-                "id": app_id,
+                "id": entry_id,
+                "kind": kind,
                 "name": name,
+                "icon": icon,
                 "comment": comment,
                 "chrome": bool(entry.get("chrome")),
+                "browser": browser,
                 "excluded": bool(entry.get("excluded")),
             })
             if len(items) >= MAX_APPS:
@@ -368,6 +417,20 @@ class Runner:
                 flag = "--exclude-app" if want else "--include-app"
                 self.run_action(
                     "app", [flag, app_id], app_id=app_id, fallback_excluded=want,
+                    full_status=False,
+                )
+        elif cmd == "set-plugin":
+            plugin_id = message.get("plugin")
+            if not valid_plugin_id(plugin_id):
+                emit(
+                    event="action", action="plugin", ok=False, message="invalid-plugin",
+                    app="", excluded=False, active=False,
+                )
+            else:
+                want = bool(message.get("excluded"))
+                flag = "--exclude-plugin" if want else "--include-plugin"
+                self.run_action(
+                    "plugin", [flag, plugin_id], app_id=plugin_id, fallback_excluded=want,
                     full_status=False,
                 )
         else:

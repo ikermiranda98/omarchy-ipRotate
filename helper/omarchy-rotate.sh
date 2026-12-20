@@ -30,6 +30,11 @@
 #   omarchy-rotate.sh --toggle-app <id.desktop>
 #                                  excluye o devuelve una app a WARP en caliente
 #                                  (Chrome incluido)
+#   omarchy-rotate.sh --exclude-plugin <id>
+#   omarchy-rotate.sh --include-plugin <id>
+#   omarchy-rotate.sh --toggle-plugin <id>
+#                                  excluye o devuelve un plugin de Omarchy (p. ej.
+#                                  netmojo.omdrop) a WARP en caliente
 #   omarchy-rotate.sh --exclude-chrome | --chrome-out
 #                                  excluye Chrome de WARP/rotación en caliente y
 #                                  sale sin rotar
@@ -114,11 +119,14 @@ OPENCODE_LOG_DIR="${OPENCODE_LOG_DIR:-$HOME/.local/share/opencode/log}"
 OPENCODE_PLUGIN_DIR="${OPENCODE_PLUGIN_DIR:-$HOME/.config/opencode/plugin}"
 SUDOERS_FILE="${WARP_SUDOERS_FILE:-/etc/sudoers.d/warp-rotate}"
 
-# Exclusión de Chrome: su lanzador lo mantiene en chromebypass.slice (bajo
-# user@UID.service). La tabla nft chrome_bypass marca solo ese cgroup con el
-# fwmark anti-loop de WARP, enmascara la salida por la interfaz normal y un
-# servicio vigila que las reglas de permiso sigan en la tabla de WARP (que se
-# regenera al conectar). Al quitarla, Chrome vuelve al túnel sin reconectar.
+# Exclusión de navegadores Chromium (Chrome, Chromium, Brave, Edge, Vivaldi,
+# Opera, también Beta/Dev/Canary y Flatpak): su lanzador los mantiene en
+# chromebypass.slice (bajo user@UID.service). La tabla nft chrome_bypass marca
+# solo ese cgroup con el fwmark anti-loop de WARP, enmascara la salida por la
+# interfaz normal y un servicio vigila que las reglas de permiso sigan en la
+# tabla de WARP (que se regenera al conectar). Al quitar la exclusión vuelven
+# al túnel sin reconectar. Los nombres históricos (chrome_bypass, chrome-bypass,
+# chrome-warp-bypass) se conservan por compatibilidad con instalaciones previas.
 CHROME_SLICE="chromebypass.slice"
 CHROME_SLICE_PATH="user.slice/user-$(id -u).slice/user@$(id -u).service/$CHROME_SLICE"
 CHROME_NFT_TABLE="chrome_bypass"
@@ -127,7 +135,7 @@ CHROME_BYPASS_UNIT="chromebypass.service"
 CHROME_WATCH_UNIT="chromebypass-watch.service"
 CHROME_WATCH_BIN="${WARP_CHROME_WATCH_BIN:-/usr/local/lib/warp-rotate/chromebypass-watch.sh}"
 CHROME_WRAPPER="${WARP_CHROME_WRAPPER:-/usr/local/bin/chrome-warp-bypass}"
-CHROME_REAL="/usr/bin/google-chrome-stable"
+CHROME_REAL="${WARP_CHROME_REAL:-/usr/bin/google-chrome-stable}"
 CHROME_MARK="0x100cf"
 CHROME_STATE_FILE="$STATE_DIR/chrome-bypass"
 CHROME_DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
@@ -141,7 +149,25 @@ APPS_STATE_FILE="$STATE_DIR/excluded-apps"
 APPS_DESKTOP_DIR="$CHROME_DESKTOP_DIR"
 APPS_BACKUP_DIR="$STATE_DIR/desktop-backup"
 APPS_WRAPPER="${WARP_APP_WRAPPER:-${XDG_DATA_HOME:-$HOME/.local/share}/warp-rotate/warp-bypass-launch}"
+APPS_BROWSER_WRAPPER="${WARP_BROWSER_WRAPPER:-${XDG_DATA_HOME:-$HOME/.local/share}/warp-rotate/warp-bypass-browser}"
 APPS_DESKTOP_MARK="# Managed by omarchy-rotate: warp-bypass"
+
+# Exclusión de plugins de Omarchy (por ejemplo Omdrop): se mueven sus procesos
+# a chromebypass.slice y se añade un drop-in de systemd a sus unidades de
+# usuario para que los servicios que arranquen después nazcan ya en la slice.
+PLUGIN_STATE_FILE="$STATE_DIR/excluded-plugins"
+PLUGIN_DIRS=("${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins")
+PLUGIN_UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+PLUGIN_DROPIN_NAME="10-iprotate-bypass.conf"
+PLUGIN_DROPIN_MARK="# Managed by omarchy-rotate: plugin bypass"
+PLUGIN_STATE_MARK="# Managed by omarchy-rotate"
+
+# Si Chrome no está en la ruta histórica, buscar el binario habitual en PATH.
+if [[ -z "${WARP_CHROME_REAL:-}" && ! -x "$CHROME_REAL" ]]; then
+    _chrome_real="$(command -v google-chrome-stable 2>/dev/null || true)"
+    [[ -n "$_chrome_real" ]] && CHROME_REAL="$_chrome_real"
+    unset _chrome_real
+fi
 
 say() { [[ "$QUIET" == "1" ]] && return 0; printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -190,6 +216,56 @@ log_event() {
     printf '[%s] %s %s\n' "$(date '+%F %T')" "$1" "${2:-}" >>"$HISTORY" 2>/dev/null || true
 }
 
+# Historial corto de rotaciones (solo líneas ok/fail, la más reciente primero).
+# Se conserva el formato de texto de history.log para no romper instalaciones
+# anteriores; los campos se extraen al vuelo para el JSON del widget.
+HISTORY_MAX="${WARP_HISTORY_MAX:-6}"
+rotation_history_json() {
+    [[ -r "$HISTORY" ]] || { printf '[]'; return 0; }
+    local max="$HISTORY_MAX"
+    [[ "$max" =~ ^[0-9]+$ ]] || max=6
+    max=$((10#$max))
+    ((max > 0)) || max=6
+    ((max <= 20)) || max=20
+    local line ts state detail epoch level from to first=1 i
+    local -a raw=()
+    mapfile -t raw < <(grep -E '^\[[^]]+\][[:space:]]+(ok|fail)([[:space:]]|$)' "$HISTORY" 2>/dev/null | tail -n "$max" || true)
+    printf '['
+    for ((i = ${#raw[@]} - 1; i >= 0; i--)); do
+        line="${raw[i]%$'\r'}"
+        [[ "$line" =~ ^\[([^]]+)\][[:space:]]+(ok|fail)([[:space:]]+(.*))?$ ]] || continue
+        ts="${BASH_REMATCH[1]}"
+        state="${BASH_REMATCH[2]}"
+        detail="${BASH_REMATCH[4]:-}"
+        epoch="$(date -d "$ts" +%s 2>/dev/null || printf '0')"
+        [[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
+        level=0
+        if [[ "$detail" =~ nivel=([0-9]+) ]]; then
+            level="${BASH_REMATCH[1]}"
+        fi
+        from=""
+        to=""
+        local eg_token=""
+        if [[ "$detail" =~ eg=([^[:space:]]+) ]]; then
+            eg_token="${BASH_REMATCH[1]}"
+            if [[ "$eg_token" == *"->"* ]]; then
+                from="${eg_token%%->*}"
+                to="${eg_token#*->}"
+            else
+                from="$eg_token"
+            fi
+        fi
+        ((first)) || printf ','
+        first=0
+        printf '{"at":%d,"time":"%s","ok":%s,"level":%d,"from":"%s","to":"%s","detail":"%s"}' \
+            "$epoch" "$(json_escape "$ts")" \
+            "$( [[ "$state" == "ok" ]] && printf true || printf false )" \
+            "$((10#$level))" "$(json_escape "$from")" "$(json_escape "$to")" \
+            "$(json_escape "$detail")"
+    done
+    printf ']'
+}
+
 notify_failure() {
     [[ "$NOTIFY" == "1" ]] || return 0
     command -v notify-send >/dev/null 2>&1 || return 0
@@ -208,6 +284,7 @@ IF_LIMITED=0
 JSON_OUT=0
 FAST=0
 APP_ID=""
+PLUGIN_ID_ARG=""
 ARGS=("$@")
 while (($#)); do
     a="$1"
@@ -238,6 +315,21 @@ while (($#)); do
             MODE="app-toggle"
             (($# >= 2)) || die "falta el id .desktop para --toggle-app"
             APP_ID="$2"; shift
+            ;;
+        --exclude-plugin)
+            MODE="plugin-on"
+            (($# >= 2)) || die "falta el id del plugin para --exclude-plugin"
+            PLUGIN_ID_ARG="$2"; shift
+            ;;
+        --include-plugin)
+            MODE="plugin-off"
+            (($# >= 2)) || die "falta el id del plugin para --include-plugin"
+            PLUGIN_ID_ARG="$2"; shift
+            ;;
+        --toggle-plugin)
+            MODE="plugin-toggle"
+            (($# >= 2)) || die "falta el id del plugin para --toggle-plugin"
+            PLUGIN_ID_ARG="$2"; shift
             ;;
         --force) FORCE=1 ;;
         --v4) FORCE_V6=0 ;;
@@ -298,9 +390,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 need_arch() {
-    [[ -f /etc/arch-release ]] || die "esto es para Arch/Omarchy"
-    command -v pacman >/dev/null 2>&1 || die "no encuentro pacman"
-    command -v sudo >/dev/null 2>&1 || die "no encuentro sudo"
+    # El override existe para pruebas deterministas en CI/otros Linux; nunca
+    # se activa solo.
+    if [[ "${WARP_ROTATE_ALLOW_NON_ARCH:-0}" != "1" ]]; then
+        [[ -f /etc/arch-release ]] || die "esto es para Arch/Omarchy"
+        command -v pacman >/dev/null 2>&1 || die "no encuentro pacman"
+        command -v sudo >/dev/null 2>&1 || die "no encuentro sudo"
+    fi
     [[ $EUID -ne 0 ]] || die "ejecútalo como tu usuario, no como root"
 }
 
@@ -324,7 +420,7 @@ want_terminal_reexec() {
     [[ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && return 1
     [[ "${WARP_ROTATE_NO_TTY:-0}" == "1" ]] && return 1
     case "$MODE" in
-        status | list-apps | chrome-on | chrome-off | app-on | app-off | app-toggle | on | off) return 1 ;;
+        status | list-apps | chrome-on | chrome-off | app-on | app-off | app-toggle | plugin-on | plugin-off | plugin-toggle | on | off) return 1 ;;
     esac
     [[ "$QUIET" == "1" ]] && return 1
     return 0
@@ -748,16 +844,16 @@ UNIT
 }
 
 chrome_wrapper_content() {
-    cat <<'WRAP'
+    cat <<WRAP
 #!/bin/sh
 # Generado por omarchy-rotate.sh. Mantiene Chrome dentro de chromebypass.slice
 # reservando el nombre de la scope que Chrome intenta crear al arrancar para
 # que systemd no se lo lleve a app.slice. La exclusión se activa o desactiva
 # solo con la tabla nft chrome_bypass; este lanzador no cambia.
-exec /usr/bin/systemd-run --user --scope --quiet --collect \
-  --slice=chromebypass.slice \
-  --unit="app-com.google.Chrome-$$" \
-  -- /usr/bin/google-chrome-stable "$@"
+exec /usr/bin/systemd-run --user --scope --quiet --collect \\
+  --slice=chromebypass.slice \\
+  --unit="app-com.google.Chrome-\$\$" \\
+  -- "$CHROME_REAL" "\$@"
 WRAP
 }
 
@@ -770,7 +866,22 @@ DROPIN
 }
 
 chrome_desktop_content() {
-    sed -E "s#^Exec=/usr/bin/google-chrome-stable( |\$)#Exec=$CHROME_WRAPPER\\1#" "$1"
+    awk -v wrapper="$CHROME_WRAPPER" '
+        {
+            line = $0
+            if (line ~ /^Exec=/) {
+                rest = substr(line, 6)
+                cmd = rest
+                sub(/[ \t].*/, "", cmd)
+                base = cmd
+                sub(/^.*\//, "", base)
+                if (base == "google-chrome-stable" || base == "google-chrome" || cmd == "/opt/google/chrome/google-chrome") {
+                    line = "Exec=" wrapper substr(rest, length(cmd) + 1)
+                }
+            }
+            print line
+        }
+    ' "$1"
 }
 
 write_user_file() {
@@ -804,7 +915,13 @@ USER_FILE_CHANGED=0
 PUT_CHANGED=0
 ensure_chrome_launcher() {
     [[ -x "$CHROME_REAL" ]] || return 0
-    local ok=0 old_ufc="$USER_FILE_CHANGED" src name dst content dropin
+    local ok=0 old_ufc="$USER_FILE_CHANGED" src name dst content dropin data_dir
+    local -a search_dirs=()
+    local -a data_dirs=()
+    IFS=':' read -ra data_dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for data_dir in "${data_dirs[@]}"; do
+        [[ -n "$data_dir" ]] && search_dirs+=("$data_dir/applications")
+    done
     USER_FILE_CHANGED=0
     if ! same_content "$CHROME_WRAPPER" "$(chrome_wrapper_content)"; then
         if ! put_file "$CHROME_WRAPPER" 755 "$(chrome_wrapper_content)"; then
@@ -813,8 +930,11 @@ ensure_chrome_launcher() {
         fi
     fi
     for name in google-chrome.desktop com.google.Chrome.desktop; do
-        src="/usr/share/applications/$name"
-        [[ -f "$src" ]] || continue
+        src=""
+        for data_dir in "${search_dirs[@]}"; do
+            if [[ -f "$data_dir/$name" ]]; then src="$data_dir/$name"; break; fi
+        done
+        [[ -n "$src" ]] || continue
         dst="$CHROME_DESKTOP_DIR/$name"
         if ! content="$(chrome_desktop_content "$src")"; then
             say "aviso: no pude leer $src"
@@ -951,7 +1071,8 @@ chrome_state_save() {
 chrome_desired_state() {
     if [[ -f "$CHROME_STATE_FILE" ]]; then
         chrome_state_saved
-    elif [[ -s "$APPS_STATE_FILE" ]] && grep -q '[^[:space:]]' "$APPS_STATE_FILE" 2>/dev/null; then
+    elif ([[ -s "$APPS_STATE_FILE" ]] && grep -q '[^[:space:]]' "$APPS_STATE_FILE" 2>/dev/null) ||
+        [[ -n "$(plugin_state_list)" ]]; then
         printf 'off\n'
     elif chrome_table_active; then
         printf 'on\n'
@@ -974,20 +1095,89 @@ chrome_pids_outside_slice() {
     done
 }
 
+chromium_browser_family_for_process_path() {
+    local path="$1" seg fam rest
+    [[ -n "$path" ]] || return 1
+    if fam="$(chromium_browser_family_for_command "$path" 2>/dev/null)"; then
+        printf '%s\n' "$fam"
+        return 0
+    fi
+    # Busca un id inverso de Flatpak en cualquier componente de la ruta.
+    rest="${path#/}"
+    while [[ -n "$rest" ]]; do
+        seg="${rest%%/*}"
+        if [[ "$seg" == *.* && "$seg" != *.so* && "$seg" != *.bin ]]; then
+            if fam="$(chromium_browser_family_for_flatpak_id "$seg" 2>/dev/null)"; then
+                printf '%s\n' "$fam"
+                return 0
+            fi
+        fi
+        [[ "$rest" == */* ]] || break
+        rest="${rest#*/}"
+    done
+    return 1
+}
+
+browser_process_family() {
+    local pid="$1" exe cmd first fam cg fid
+    if [[ -r "/proc/$pid/environ" ]]; then
+        fid="$(tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | sed -n 's/^FLATPAK_ID=//p' | head -n 1 || true)"
+        if [[ -n "$fid" ]] && fam="$(chromium_browser_family_for_flatpak_id "$fid" 2>/dev/null)"; then
+            printf '%s\n' "$fam"
+            return 0
+        fi
+    fi
+    cg="$(pid_cgroup "$pid")"
+    case "$cg" in
+        */app-flatpak-*.scope)
+            fid="${cg##*/app-flatpak-}"
+            fid="${fid%.scope}"
+            if [[ "$fid" =~ ^(.+)-[0-9]+$ ]]; then
+                fid="${BASH_REMATCH[1]}"
+            fi
+            if [[ -n "$fid" ]] && fam="$(chromium_browser_family_for_flatpak_id "$fid" 2>/dev/null)"; then
+                printf '%s\n' "$fam"
+                return 0
+            fi
+            ;;
+    esac
+    exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+    if [[ -n "$exe" ]] && fam="$(chromium_browser_family_for_process_path "$exe" 2>/dev/null)"; then
+        printf '%s\n' "$fam"
+        return 0
+    fi
+    cmd="$(tr '\0' '\n' 2>/dev/null <"/proc/$pid/cmdline" | head -n 1 || true)"
+    first="${cmd%% *}"
+    if [[ -n "$first" ]] && fam="$(chromium_browser_family_for_process_path "$first" 2>/dev/null)"; then
+        printf '%s\n' "$fam"
+        return 0
+    fi
+    while IFS= read -r first; do
+        [[ "$first" == *.* ]] || continue
+        if fam="$(chromium_browser_family_for_flatpak_id "$first" 2>/dev/null)"; then
+            printf '%s\n' "$fam"
+            return 0
+        fi
+    done < <(tr '\0' '\n' 2>/dev/null <"/proc/$pid/cmdline" | head -n 12 || true)
+    return 1
+}
+
 chrome_network_pids() {
-    local p cmd
+    local want="${1:-}" p cmd fam
     for p in /proc/[0-9]*; do
         p="${p#/proc/}"
-        cmd="$(cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' || true)"
-        [[ "$cmd" == *"/opt/google/chrome/chrome "* ]] || continue
+        cmd="$(tr '\0' ' ' 2>/dev/null <"/proc/$p/cmdline" || true)"
         [[ "$cmd" == *"--type=utility"* && "$cmd" == *"--utility-sub-type=network.mojom.NetworkService"* ]] || continue
+        fam="$(browser_process_family "$p" 2>/dev/null || true)"
+        [[ -n "$fam" ]] || continue
+        [[ -z "$want" || "$fam" == "$want" ]] || continue
         printf '%s\n' "$p"
     done
 }
 
 restart_chrome_network() {
-    local pids=() p i alive
-    mapfile -t pids < <(chrome_network_pids)
+    local want="${1:-}" pids=() p i alive
+    mapfile -t pids < <(chrome_network_pids "$want")
     ((${#pids[@]})) || return 0
     kill -TERM "${pids[@]}" 2>/dev/null || true
     for ((i = 0; i < 20; i++)); do
@@ -1089,8 +1279,12 @@ bypass_any_app_excluded() {
     [[ -n "$(apps_excluded_list)" ]]
 }
 
+bypass_any_plugin_excluded() {
+    [[ -n "$(plugin_state_list)" ]]
+}
+
 bypass_desired_on() {
-    [[ "$(chrome_desired_state)" == "on" ]] || bypass_any_app_excluded
+    [[ "$(chrome_desired_state)" == "on" ]] || bypass_any_app_excluded || bypass_any_plugin_excluded
 }
 
 app_id_is_chrome() {
@@ -1112,6 +1306,27 @@ exec /usr/bin/systemd-run --user --scope --quiet --collect \
 WRAP
 }
 
+browser_wrapper_content() {
+    cat <<'WRAP'
+#!/bin/sh
+# Generado por omarchy-rotate.sh. Lanza un navegador Chromium (o su Flatpak)
+# dentro de chromebypass.slice reservando la misma scope que el navegador
+# intentaría crear al arrancar, para que systemd no se lo lleve a app.slice.
+prefix="${1:-}"
+[ "$#" -gt 0 ] && shift
+[ "${1:-}" = "--" ] && shift
+[ "$#" -gt 0 ] || exit 2
+case "$prefix" in
+    app-*) ;;
+    *) prefix="app-warp-browser" ;;
+esac
+exec /usr/bin/systemd-run --user --scope --quiet --collect \
+  --slice=chromebypass.slice \
+  --unit="${prefix}-$$" \
+  -- "$@"
+WRAP
+}
+
 ensure_app_wrapper() {
     local content
     content="$(app_wrapper_content)"
@@ -1119,6 +1334,11 @@ ensure_app_wrapper() {
         write_user_file "$APPS_WRAPPER" "$content" 755 || return 1
     fi
     [[ -x "$APPS_WRAPPER" ]] || chmod 755 "$APPS_WRAPPER" 2>/dev/null || return 1
+    content="$(browser_wrapper_content)"
+    if ! same_content "$APPS_BROWSER_WRAPPER" "$content"; then
+        write_user_file "$APPS_BROWSER_WRAPPER" "$content" 755 || return 1
+    fi
+    [[ -x "$APPS_BROWSER_WRAPPER" ]] || chmod 755 "$APPS_BROWSER_WRAPPER" 2>/dev/null || return 1
     return 0
 }
 
@@ -1193,6 +1413,782 @@ desktop_field() {
     ' "$1" 2>/dev/null
 }
 
+# ------------------------------------- navegadores Chromium y .desktop
+
+# Tokeniza una línea Exec= respetando comillas simples/dobles y escapes.
+# Deja el resultado en EXEC_TOKENS.
+EXEC_TOKENS=()
+split_exec_tokens() {
+    local exec_line="$1" c token="" quote="" idx
+    EXEC_TOKENS=()
+    for ((idx = 0; idx < ${#exec_line}; idx++)); do
+        c="${exec_line:idx:1}"
+        if [[ -n "$quote" ]]; then
+            if [[ "$c" == "$quote" ]]; then
+                quote=""
+            elif [[ "$c" == "\\" && "$quote" == '"' ]] && ((idx + 1 < ${#exec_line})); then
+                idx=$((idx + 1))
+                token+="${exec_line:idx:1}"
+            else
+                token+="$c"
+            fi
+        else
+            case "$c" in
+                '"' | "'") quote="$c" ;;
+                ' ' | $'\t')
+                    if [[ -n "$token" ]]; then
+                        EXEC_TOKENS+=("$token")
+                        token=""
+                    fi
+                    ;;
+                '\\')
+                    if ((idx + 1 < ${#exec_line})); then
+                        idx=$((idx + 1))
+                        token+="${exec_line:idx:1}"
+                    fi
+                    ;;
+                *) token+="$c" ;;
+            esac
+        fi
+    done
+    [[ -n "$token" ]] && EXEC_TOKENS+=("$token")
+}
+
+# Índice del comando real dentro de EXEC_TOKENS (saltando env y VAR=valor).
+desktop_find_cmd_index() {
+    local idx=0 n=${#EXEC_TOKENS[@]} tok
+    if ((n == 0)); then DESKTOP_CMD_INDEX=0; return 1; fi
+    if [[ "${EXEC_TOKENS[0]##*/}" == "env" ]]; then
+        idx=1
+        while ((idx < n)); do
+            tok="${EXEC_TOKENS[idx]}"
+            if [[ "$tok" == "-u" || "$tok" == "-C" || "$tok" == "-S" ]]; then
+                idx=$((idx + 2))
+                continue
+            fi
+            if [[ "$tok" == -* || "$tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+                idx=$((idx + 1))
+                continue
+            fi
+            break
+        done
+    fi
+    ((idx < n)) || return 1
+    DESKTOP_CMD_INDEX=$idx
+    return 0
+}
+
+# Prefijo de lanzamiento del Exec principal de un .desktop: hasta el binario
+# (incluyendo env/argumentos) o, para Flatpak, hasta el id de la aplicación.
+# Deja el resultado en DESKTOP_PREFIX y el comando en DESKTOP_COMMAND.
+DESKTOP_PREFIX=()
+DESKTOP_CMD_INDEX=0
+DESKTOP_COMMAND=""
+desktop_launch_prefix() {
+    local file="$1" line tok i app_idx=-1 base
+    DESKTOP_PREFIX=()
+    DESKTOP_COMMAND=""
+    line="$(desktop_field "$file" Exec)"
+    [[ -n "$line" ]] || return 1
+    split_exec_tokens "$line"
+    desktop_find_cmd_index || return 1
+    i="$DESKTOP_CMD_INDEX"
+    DESKTOP_COMMAND="${EXEC_TOKENS[i]}"
+    base="${DESKTOP_COMMAND##*/}"
+    if [[ "$base" == "flatpak" ]]; then
+        for ((i = DESKTOP_CMD_INDEX + 1; i < ${#EXEC_TOKENS[@]}; i++)); do
+            tok="${EXEC_TOKENS[i]}"
+            if [[ "$tok" =~ ^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$ ]]; then
+                app_idx=$i
+                break
+            fi
+        done
+        ((app_idx >= 0)) || return 1
+        DESKTOP_PREFIX=("${EXEC_TOKENS[@]:0:app_idx + 1}")
+    else
+        DESKTOP_PREFIX=("${EXEC_TOKENS[@]:0:DESKTOP_CMD_INDEX + 1}")
+    fi
+    return 0
+}
+
+desktop_command_exists() {
+    local cmd="$1"
+    if [[ "$cmd" == */* ]]; then
+        [[ -x "$cmd" ]]
+    else
+        command -v -- "$cmd" >/dev/null 2>&1
+    fi
+}
+
+desktop_flatpak_app_id() {
+    local file="$1" line tok i
+    line="$(desktop_field "$file" Exec)"
+    [[ -n "$line" ]] || return 1
+    split_exec_tokens "$line"
+    desktop_find_cmd_index || return 1
+    i="$DESKTOP_CMD_INDEX"
+    [[ "${EXEC_TOKENS[i]##*/}" == "flatpak" ]] || return 1
+    for ((i = DESKTOP_CMD_INDEX + 1; i < ${#EXEC_TOKENS[@]}; i++)); do
+        tok="${EXEC_TOKENS[i]}"
+        if [[ "$tok" =~ ^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$ ]]; then
+            printf '%s\n' "$tok"
+            return 0
+        fi
+    done
+    return 1
+}
+
+chromium_browser_family_for_id() {
+    case "${1,,}" in
+        google-chrome.desktop | google-chrome-stable.desktop | com.google.chrome.desktop)
+            printf 'chrome-stable\n' ;;
+        google-chrome-beta.desktop | com.google.chrome.beta.desktop)
+            printf 'chrome-beta\n' ;;
+        google-chrome-unstable.desktop | google-chrome-dev.desktop | com.google.chrome.unstable.desktop | com.google.chrome.dev.desktop)
+            printf 'chrome-dev\n' ;;
+        google-chrome-canary.desktop | com.google.chrome.canary.desktop)
+            printf 'chrome-canary\n' ;;
+        chromium.desktop | chromium-browser.desktop | org.chromium.chromium.desktop | ungoogled-chromium.desktop | io.github.ungoogled_software.ungoogled_chromium.desktop)
+            printf 'chromium-stable\n' ;;
+        chromium-beta.desktop | org.chromium.chromium.beta.desktop)
+            printf 'chromium-beta\n' ;;
+        chromium-dev.desktop | chromium-unstable.desktop | org.chromium.chromium.dev.desktop | org.chromium.chromium.unstable.desktop)
+            printf 'chromium-dev\n' ;;
+        brave.desktop | brave-browser.desktop | brave-browser-stable.desktop | com.brave.browser.desktop | com.brave.browser.stable.desktop)
+            printf 'brave-stable\n' ;;
+        brave-beta.desktop | brave-browser-beta.desktop | com.brave.browser.beta.desktop)
+            printf 'brave-beta\n' ;;
+        brave-nightly.desktop | brave-browser-nightly.desktop | com.brave.browser.nightly.desktop)
+            printf 'brave-nightly\n' ;;
+        microsoft-edge.desktop | microsoft-edge-stable.desktop | msedge.desktop | msedge-stable.desktop | com.microsoft.edge.desktop | com.microsoft.edge.stable.desktop)
+            printf 'edge-stable\n' ;;
+        microsoft-edge-beta.desktop | msedge-beta.desktop | com.microsoft.edge.beta.desktop)
+            printf 'edge-beta\n' ;;
+        microsoft-edge-dev.desktop | msedge-dev.desktop | com.microsoft.edge.dev.desktop)
+            printf 'edge-dev\n' ;;
+        microsoft-edge-canary.desktop | msedge-canary.desktop | com.microsoft.edge.canary.desktop)
+            printf 'edge-canary\n' ;;
+        vivaldi.desktop | vivaldi-stable.desktop | com.vivaldi.vivaldi.desktop | com.vivaldi.vivaldi.stable.desktop)
+            printf 'vivaldi-stable\n' ;;
+        vivaldi-snapshot.desktop | vivaldi-beta.desktop | com.vivaldi.vivaldi.snapshot.desktop)
+            printf 'vivaldi-snapshot\n' ;;
+        opera.desktop | opera-stable.desktop | com.opera.opera.desktop | com.opera.browser.desktop | com.opera.browser.stable.desktop)
+            printf 'opera-stable\n' ;;
+        opera-beta.desktop | com.opera.opera.beta.desktop | com.opera.browser.beta.desktop)
+            printf 'opera-beta\n' ;;
+        opera-developer.desktop | opera-dev.desktop | com.opera.opera.developer.desktop | com.opera.browser.developer.desktop)
+            printf 'opera-developer\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+chromium_browser_family_for_command() {
+    local raw="$1" token="${1,,}" base="${1##*/}"
+    base="${base,,}"
+    if [[ "$token" == */* ]]; then
+        case "$token" in
+            /opt/google/chrome/chrome | /opt/google/chrome/google-chrome)
+                printf 'chrome-stable\n'; return 0 ;;
+            /opt/google/chrome-beta/chrome)
+                printf 'chrome-beta\n'; return 0 ;;
+            /opt/google/chrome-unstable/chrome | /opt/google/chrome-dev/chrome)
+                printf 'chrome-dev\n'; return 0 ;;
+            /opt/google/chrome-canary/chrome)
+                printf 'chrome-canary\n'; return 0 ;;
+            /usr/lib/chromium/chromium | /usr/lib/chromium-browser/chromium-browser)
+                printf 'chromium-stable\n'; return 0 ;;
+            /opt/brave.com/brave/brave | /opt/brave-bin/brave | /opt/brave.com/brave/brave-browser)
+                printf 'brave-stable\n'; return 0 ;;
+            /opt/microsoft/msedge/msedge | /opt/microsoft/msedge/microsoft-edge)
+                printf 'edge-stable\n'; return 0 ;;
+            /opt/microsoft/msedge-beta/msedge)
+                printf 'edge-beta\n'; return 0 ;;
+            /opt/microsoft/msedge-dev/msedge)
+                printf 'edge-dev\n'; return 0 ;;
+            /opt/microsoft/msedge-canary/msedge)
+                printf 'edge-canary\n'; return 0 ;;
+            /opt/vivaldi/vivaldi | /opt/vivaldi/vivaldi-bin | /opt/vivaldi-stable/vivaldi)
+                printf 'vivaldi-stable\n'; return 0 ;;
+            /opt/vivaldi-snapshot/vivaldi-snapshot | /opt/vivaldi-snapshot/vivaldi)
+                printf 'vivaldi-snapshot\n'; return 0 ;;
+            /usr/lib/opera/opera | /usr/lib/x86_64-linux-gnu/opera/opera | /opt/opera/opera)
+                printf 'opera-stable\n'; return 0 ;;
+        esac
+    fi
+    case "$base" in
+        google-chrome | google-chrome-stable | google-chrome-stable-bin)
+            printf 'chrome-stable\n' ;;
+        google-chrome-beta | google-chrome-beta-bin)
+            printf 'chrome-beta\n' ;;
+        google-chrome-unstable | google-chrome-dev | google-chrome-unstable-bin | google-chrome-dev-bin)
+            printf 'chrome-dev\n' ;;
+        google-chrome-canary | google-chrome-canary-bin)
+            printf 'chrome-canary\n' ;;
+        chromium | chromium-browser | ungoogled-chromium)
+            printf 'chromium-stable\n' ;;
+        chromium-beta)
+            printf 'chromium-beta\n' ;;
+        chromium-dev | chromium-unstable)
+            printf 'chromium-dev\n' ;;
+        brave | brave-browser | brave-browser-stable)
+            printf 'brave-stable\n' ;;
+        brave-beta | brave-browser-beta)
+            printf 'brave-beta\n' ;;
+        brave-nightly | brave-browser-nightly)
+            printf 'brave-nightly\n' ;;
+        microsoft-edge | microsoft-edge-stable | msedge | msedge-stable)
+            printf 'edge-stable\n' ;;
+        microsoft-edge-beta | msedge-beta)
+            printf 'edge-beta\n' ;;
+        microsoft-edge-dev | msedge-dev)
+            printf 'edge-dev\n' ;;
+        microsoft-edge-canary | msedge-canary)
+            printf 'edge-canary\n' ;;
+        vivaldi | vivaldi-stable | vivaldi-bin)
+            printf 'vivaldi-stable\n' ;;
+        vivaldi-snapshot | vivaldi-snapshot-bin)
+            printf 'vivaldi-snapshot\n' ;;
+        opera | opera-stable)
+            printf 'opera-stable\n' ;;
+        opera-beta)
+            printf 'opera-beta\n' ;;
+        opera-developer | opera-dev)
+            printf 'opera-developer\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+chromium_browser_family_for_flatpak_id() {
+    case "${1,,}" in
+        com.google.chrome) printf 'chrome-stable\n' ;;
+        com.google.chrome.beta) printf 'chrome-beta\n' ;;
+        com.google.chrome.unstable | com.google.chrome.dev) printf 'chrome-dev\n' ;;
+        com.google.chrome.canary) printf 'chrome-canary\n' ;;
+        org.chromium.chromium | io.github.ungoogled_software.ungoogled_chromium) printf 'chromium-stable\n' ;;
+        org.chromium.chromium.beta) printf 'chromium-beta\n' ;;
+        org.chromium.chromium.dev | org.chromium.chromium.unstable) printf 'chromium-dev\n' ;;
+        com.brave.browser) printf 'brave-stable\n' ;;
+        com.brave.browser.beta) printf 'brave-beta\n' ;;
+        com.brave.browser.nightly) printf 'brave-nightly\n' ;;
+        com.microsoft.edge | com.microsoft.edge.stable) printf 'edge-stable\n' ;;
+        com.microsoft.edge.beta) printf 'edge-beta\n' ;;
+        com.microsoft.edge.dev) printf 'edge-dev\n' ;;
+        com.microsoft.edge.canary) printf 'edge-canary\n' ;;
+        com.vivaldi.vivaldi) printf 'vivaldi-stable\n' ;;
+        com.vivaldi.vivaldi.snapshot) printf 'vivaldi-snapshot\n' ;;
+        com.opera.opera | com.opera.browser) printf 'opera-stable\n' ;;
+        com.opera.opera.beta | com.opera.browser.beta) printf 'opera-beta\n' ;;
+        com.opera.opera.developer | com.opera.browser.developer) printf 'opera-developer\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+chromium_browser_family_for_desktop() {
+    local id="$1" file="${2:-}" line tok i cmd base fam
+    if fam="$(chromium_browser_family_for_id "$id")"; then
+        printf '%s\n' "$fam"
+        return 0
+    fi
+    [[ -n "$file" && -r "$file" ]] || return 1
+    line="$(desktop_field "$file" Exec)"
+    [[ -n "$line" ]] || return 1
+    split_exec_tokens "$line"
+    desktop_find_cmd_index || return 1
+    i="$DESKTOP_CMD_INDEX"
+    cmd="${EXEC_TOKENS[i]}"
+    base="${cmd##*/}"
+    if [[ "$base" == "flatpak" ]]; then
+        for ((i = DESKTOP_CMD_INDEX + 1; i < ${#EXEC_TOKENS[@]}; i++)); do
+            tok="${EXEC_TOKENS[i]}"
+            if [[ "$tok" =~ ^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$ ]]; then
+                if fam="$(chromium_browser_family_for_flatpak_id "$tok")"; then
+                    printf '%s\n' "$fam"
+                    return 0
+                fi
+                break
+            fi
+        done
+        return 1
+    fi
+    chromium_browser_family_for_command "$cmd"
+}
+
+# Acepta id y, opcionalmente, la ruta del .desktop para clasificar también
+# entradas con nombres no estándar cuyo Exec apunta a un navegador conocido.
+app_browser_family() {
+    chromium_browser_family_for_desktop "$1" "${2:-}"
+}
+
+app_is_chromium_browser() {
+    app_browser_family "$1" "${2:-}" >/dev/null 2>&1
+}
+
+browser_scope_prefix_for_family() {
+    case "$1" in
+        chrome-stable) printf 'app-com.google.Chrome\n' ;;
+        chrome-beta) printf 'app-com.google.Chrome.beta\n' ;;
+        chrome-dev) printf 'app-com.google.Chrome.unstable\n' ;;
+        chrome-canary) printf 'app-com.google.Chrome.canary\n' ;;
+        chromium-stable) printf 'app-org.chromium.Chromium\n' ;;
+        chromium-beta) printf 'app-org.chromium.Chromium.beta\n' ;;
+        chromium-dev) printf 'app-org.chromium.Chromium.unstable\n' ;;
+        brave-stable) printf 'app-com.brave.Browser\n' ;;
+        brave-beta) printf 'app-com.brave.Browser.beta\n' ;;
+        brave-nightly) printf 'app-com.brave.Browser.nightly\n' ;;
+        edge-stable) printf 'app-com.microsoft.Edge\n' ;;
+        edge-beta) printf 'app-com.microsoft.Edge.beta\n' ;;
+        edge-dev) printf 'app-com.microsoft.Edge.dev\n' ;;
+        edge-canary) printf 'app-com.microsoft.Edge.canary\n' ;;
+        vivaldi-stable) printf 'app-com.vivaldi.Vivaldi\n' ;;
+        vivaldi-snapshot) printf 'app-com.vivaldi.Vivaldi.snapshot\n' ;;
+        opera-stable) printf 'app-com.opera.Opera\n' ;;
+        opera-beta) printf 'app-com.opera.Opera.beta\n' ;;
+        opera-developer) printf 'app-com.opera.Opera.developer\n' ;;
+        *) printf 'app-warp-browser\n' ;;
+    esac
+}
+
+browser_family_extra_needles() {
+    local family="$1"
+    case "$family" in
+        chrome-stable) printf '%s\n' '/opt/google/chrome/chrome' ;;
+        chrome-beta) printf '%s\n' '/opt/google/chrome-beta/chrome' ;;
+        chrome-dev) printf '%s\n' '/opt/google/chrome-unstable/chrome' ;;
+        chrome-canary) printf '%s\n' '/opt/google/chrome-canary/chrome' ;;
+        chromium-stable) printf '%s\n' '/usr/lib/chromium/chromium' '/usr/lib/chromium-browser/chromium-browser' ;;
+        chromium-beta) printf '%s\n' '/usr/lib/chromium/chromium' ;;
+        chromium-dev) printf '%s\n' '/usr/lib/chromium/chromium' ;;
+        brave-stable | brave-beta | brave-nightly)
+            printf '%s\n' '/opt/brave.com/brave/brave' '/opt/brave-bin/brave' ;;
+        edge-stable) printf '%s\n' '/opt/microsoft/msedge/msedge' ;;
+        edge-beta) printf '%s\n' '/opt/microsoft/msedge-beta/msedge' ;;
+        edge-dev) printf '%s\n' '/opt/microsoft/msedge-dev/msedge' ;;
+        edge-canary) printf '%s\n' '/opt/microsoft/msedge-canary/msedge' ;;
+        vivaldi-stable) printf '%s\n' '/opt/vivaldi/vivaldi' '/opt/vivaldi/vivaldi-bin' ;;
+        vivaldi-snapshot) printf '%s\n' '/opt/vivaldi-snapshot/vivaldi-snapshot' '/opt/vivaldi-snapshot/vivaldi' ;;
+        opera-stable | opera-beta | opera-developer)
+            printf '%s\n' '/usr/lib/opera/opera' '/usr/lib/x86_64-linux-gnu/opera/opera' '/opt/opera/opera' ;;
+    esac
+}
+
+# Candidatos de idioma para Name[xx]/Comment[xx] de los .desktop. Prioridad:
+# archivo de idioma de Omarchy; si no existe, LANGUAGE/LC_ALL/LC_MESSAGES/LANG.
+LANGUAGE_CANDIDATES=""
+desktop_language_candidates() {
+    local -a raw=() candidates=() out=()
+    local file="${OMARCHY_LANGUAGE_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/language}"
+    local value item locale base lang
+    LANGUAGE_CANDIDATES=""
+    if [[ -r "$file" ]]; then
+        IFS= read -r value <"$file" || true
+        value="${value//$'\r'/}"
+        value="${value//[[:space:]]/}"
+        [[ -n "$value" ]] && raw+=("$value")
+    fi
+    if ((${#raw[@]} == 0)); then
+        local -a pieces=()
+        if [[ -n "${LANGUAGE:-}" ]]; then
+            IFS=':' read -ra pieces <<<"${LANGUAGE}"
+            raw+=("${pieces[@]}")
+        fi
+        raw+=("${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}")
+    fi
+    for item in "${raw[@]}"; do
+        [[ "$item" =~ ^[A-Za-z]{2,3}([-_][A-Za-z]{2})?(@[A-Za-z0-9_-]+)?(\.[A-Za-z0-9_-]+)?$ ]] || continue
+        locale="${item%%.*}"
+        locale="${locale/-/_}"
+        candidates+=("$locale")
+        base="${locale%%@*}"
+        [[ "$base" != "$locale" ]] && candidates+=("$base")
+        lang="${base%%_*}"
+        [[ "$lang" != "$base" ]] && candidates+=("$lang")
+    done
+    for item in "${candidates[@]}"; do
+        [[ -n "$item" ]] || continue
+        [[ "|$LANGUAGE_CANDIDATES|" == *"|$item|"* ]] && continue
+        LANGUAGE_CANDIDATES+="${LANGUAGE_CANDIDATES:+|}$item"
+    done
+    printf '%s' "$LANGUAGE_CANDIDATES"
+}
+
+# --------------------------------------------- plugins de Omarchy excluidos
+
+manifest_metadata() {
+    local file="$1"
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "$file" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception:
+    raise SystemExit(0)
+if not isinstance(data, dict):
+    raise SystemExit(0)
+def clean(key):
+    value = data.get(key, "")
+    if not isinstance(value, str):
+        value = "" if value is None else str(value)
+    return " ".join(value.replace("\t", " ").splitlines()).strip()
+print("\t".join(clean(key) for key in ("id", "name", "description")))
+PY
+}
+
+valid_plugin_id() {
+    [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && ((${#1} <= 128))
+}
+
+plugin_dir_for_id() {
+    local id="$1" base entry meta mid
+    for base in "${PLUGIN_DIRS[@]}"; do
+        [[ -d "$base" ]] || continue
+        while IFS= read -r -d '' entry; do
+            meta="$(manifest_metadata "$entry")"
+            IFS=$'\t' read -r mid _ <<<"$meta"
+            if [[ "$mid" == "$id" ]]; then
+                entry="${entry%/manifest.json}"
+                printf '%s\n' "$entry"
+                return 0
+            fi
+        done < <(find -L "$base" -mindepth 2 -maxdepth 2 -name manifest.json -print0 2>/dev/null | LC_ALL=C sort -z)
+    done
+    return 1
+}
+
+plugin_state_list() {
+    [[ -r "$PLUGIN_STATE_FILE" ]] || return 0
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line//$'\r'/}"
+        [[ -n "$line" ]] || continue
+        valid_plugin_id "$line" || continue
+        printf '%s\n' "$line"
+    done <"$PLUGIN_STATE_FILE" | LC_ALL=C sort -u
+}
+
+plugin_state_has() {
+    local id="$1" line
+    [[ -r "$PLUGIN_STATE_FILE" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line//$'\r'/}"
+        [[ "$line" == "$id" ]] && return 0
+    done <"$PLUGIN_STATE_FILE"
+    return 1
+}
+
+plugin_state_set_list() {
+    local -a ids=("$@")
+    mkdir -p "$STATE_DIR" 2>/dev/null || return 1
+    local tmp
+    tmp="$(mktemp "$STATE_DIR/excluded-plugins.XXXXXX")" || return 1
+    if ((${#ids[@]})); then
+        printf '%s\n' "${ids[@]}" | LC_ALL=C sort -u >"$tmp"
+    else
+        : >"$tmp"
+    fi
+    mv -f "$tmp" "$PLUGIN_STATE_FILE" || { rm -f "$tmp"; return 1; }
+}
+
+plugin_state_add() {
+    local id="$1" x
+    local -a ids=()
+    mapfile -t ids < <(plugin_state_list)
+    for x in "${ids[@]}"; do
+        [[ "$x" == "$id" ]] && return 0
+    done
+    ids+=("$id")
+    plugin_state_set_list "${ids[@]}"
+}
+
+plugin_state_remove() {
+    local id="$1" x
+    local -a ids=() out=()
+    mapfile -t ids < <(plugin_state_list)
+    for x in "${ids[@]}"; do
+        [[ "$x" == "$id" ]] || out+=("$x")
+    done
+    if ((${#ids[@]} != ${#out[@]})); then
+        plugin_state_set_list "${out[@]}"
+    fi
+}
+
+plugin_needle_add() {
+    local value="$1"
+    [[ -n "$value" ]] || return 0
+    if [[ -z "${PLUGIN_NEEDLE_SEEN[$value]:-}" ]]; then
+        PLUGIN_NEEDLE_SEEN[$value]=1
+        PLUGIN_MATCH_NEEDLES+=("$value")
+    fi
+}
+
+plugin_unit_add() {
+    local unit="$1"
+    [[ -n "$unit" ]] || return 0
+    if [[ -z "${PLUGIN_UNIT_SEEN[$unit]:-}" ]]; then
+        PLUGIN_UNIT_SEEN[$unit]=1
+        PLUGIN_UNITS+=("$unit")
+    fi
+}
+
+# Descubre las unidades de usuario que ejecutan algo del plugin: las que
+# referencian un ejecutable suyo o su directorio (sin tocar unidades de root).
+plugin_discover_units() {
+    local id="$1" dir="$2" udir ufile unit needle
+    for udir in "$PLUGIN_UNIT_DIR" /etc/systemd/user /usr/lib/systemd/user; do
+        [[ -d "$udir" ]] || continue
+        while IFS= read -r -d '' ufile; do
+            unit="${ufile##*/}"
+            [[ "$unit" == *.service ]] || continue
+            [[ -r "$ufile" ]] || continue
+            if [[ -n "$dir" ]] && grep -Fq -- "$dir" "$ufile" 2>/dev/null; then
+                plugin_unit_add "$unit"
+                continue
+            fi
+            for needle in "${PLUGIN_MATCH_NEEDLES[@]}"; do
+                if grep -Fq -- "$needle" "$ufile" 2>/dev/null; then
+                    plugin_unit_add "$unit"
+                    break
+                fi
+            done
+        done < <(find -L "$udir" -maxdepth 1 -type f -name '*.service' -print0 2>/dev/null)
+    done
+    # Drop-ins ya escritos por una exclusión anterior de este plugin.
+    local dropin="$PLUGIN_UNIT_DIR"
+    for dropin in "$PLUGIN_UNIT_DIR"/*.d/"$PLUGIN_DROPIN_NAME"; do
+        [[ -f "$dropin" ]] || continue
+        grep -Fq -- "# plugin: $id" "$dropin" 2>/dev/null || continue
+        unit="${dropin%/"$PLUGIN_DROPIN_NAME"}"
+        unit="${unit##*/}"
+        unit="${unit%.d}"
+        [[ "$unit" == *.service ]] && plugin_unit_add "$unit"
+    done
+}
+
+plugin_unit_file() {
+    local unit="$1" dir
+    for dir in "$PLUGIN_UNIT_DIR" /etc/systemd/user /usr/lib/systemd/user /lib/systemd/user; do
+        if [[ -f "$dir/$unit" ]]; then
+            printf '%s\n' "$dir/$unit"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Binarios del sistema que no identifican a un plugin por sí solos.
+plugin_path_ignored() {
+    case "${1##*/}" in
+        env | sh | bash | dash | zsh | fish | python | python3 | node | bun | perl | ruby | \
+        systemd-run | systemctl | journalctl | notify-send | test | omarchy | omarchy-shell | \
+        sudo | pkexec | curl | wget | awk | gawk | sed | grep | egrep | cat | head | tail | \
+        tr | cut | sort | find | xargs | mkdir | rm | cp | mv | chmod | chown | ln | \
+        readlink | realpath | dirname | basename | id | whoami | install | mktemp | flock | \
+        kill | pkill | pgrep | logger | busctl | dbus-send | ip | ss | timeout | sleep | \
+        date | tee | printf | echo | true | false | uniq | wc | stat | touch | \
+        systemd-analyze | systemd-cat | systemd-notify | xdg-open | gio | gsettings)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# Añade a los needles los ejecutables absolutos que aparecen en un archivo
+# (unidad systemd o fuente del plugin), descartando utilidades del sistema.
+plugin_add_exec_paths() {
+    local file="$1" path
+    [[ -r "$file" ]] || return 0
+    while IFS= read -r path; do
+        [[ -n "$path" ]] || continue
+        [[ -f "$path" && -x "$path" ]] || continue
+        plugin_path_ignored "$path" && continue
+        plugin_needle_add "$path"
+    done < <(grep -ohE '/(usr|usr/local|bin|sbin|opt|home)/[A-Za-z0-9._/+@-]+' "$file" 2>/dev/null | LC_ALL=C sort -u)
+}
+
+# Rellena PLUGIN_MATCH_NEEDLES y PLUGIN_UNITS para un plugin instalado.
+plugin_needles() {
+    local id="$1" dir exe unit ufile path
+    PLUGIN_MATCH_NEEDLES=()
+    PLUGIN_UNITS=()
+    local -A PLUGIN_NEEDLE_SEEN=() PLUGIN_UNIT_SEEN=()
+    case "$id" in
+        netmojo.omdrop)
+            for exe in /usr/bin/omdrop \
+                /usr/lib/omdrop-core/omdrop-receiver \
+                /usr/lib/omdrop-core/omdrop-radio \
+                /usr/lib/omdrop-core/omdrop-adv \
+                /usr/lib/omdrop-core/airdrop-send \
+                /usr/lib/omdrop-core/send-to-peer \
+                /usr/lib/omdrop-core/whatsnew; do
+                [[ -x "$exe" ]] && plugin_needle_add "$exe"
+            done
+            ;;
+    esac
+    dir="$(plugin_dir_for_id "$id" 2>/dev/null || true)"
+    if [[ -n "$dir" && -d "$dir" ]]; then
+        while IFS= read -r path; do
+            [[ -n "$path" ]] || continue
+            [[ -f "$path" && -x "$path" ]] || continue
+            plugin_path_ignored "$path" && continue
+            plugin_needle_add "$path"
+        done < <(grep -RohE '/(usr|usr/local)/(bin|libexec|lib)/[A-Za-z0-9._/+@-]+' "$dir" \
+            --include='*.qml' --include='*.sh' --include='*.py' --include='*.js' --include='*.json' \
+            2>/dev/null | LC_ALL=C sort -u)
+    fi
+    plugin_discover_units "$id" "$dir"
+    for unit in "${PLUGIN_UNITS[@]}"; do
+        ufile="$(plugin_unit_file "$unit" 2>/dev/null || true)"
+        [[ -n "$ufile" ]] && plugin_add_exec_paths "$ufile"
+    done
+    plugin_discover_units "$id" "$dir"
+    return 0
+}
+
+plugin_dropin_content() {
+    local id="$1"
+    cat <<EOF
+$PLUGIN_DROPIN_MARK
+# plugin: $id
+[Service]
+Slice=$CHROME_SLICE
+EOF
+}
+
+plugin_dropin_write() {
+    local id="$1" unit="$2"
+    local dir="$PLUGIN_UNIT_DIR/$unit.d"
+    local file="$dir/$PLUGIN_DROPIN_NAME"
+    mkdir -p "$dir" 2>/dev/null || return 1
+    if [[ -f "$file" ]] && ! grep -Fq -- "$PLUGIN_DROPIN_MARK" "$file" 2>/dev/null; then
+        return 1
+    fi
+    printf '%s\n' "$(plugin_dropin_content "$id")" >"$file" || return 1
+    chmod 644 "$file" 2>/dev/null || true
+    return 0
+}
+
+plugin_dropin_remove_unit() {
+    local unit="$1"
+    local dir="$PLUGIN_UNIT_DIR/$unit.d"
+    local file="$dir/$PLUGIN_DROPIN_NAME"
+    [[ -f "$file" ]] || return 0
+    grep -Fq -- "$PLUGIN_DROPIN_MARK" "$file" 2>/dev/null || return 0
+    rm -f "$file" 2>/dev/null || true
+    rmdir "$dir" 2>/dev/null || true
+    return 0
+}
+
+plugin_restart_units() {
+    local unit
+    for unit in "${PLUGIN_UNITS[@]}"; do
+        systemctl --user is-active --quiet "$unit" 2>/dev/null || continue
+        systemctl --user restart "$unit" >/dev/null 2>&1 || {
+            say "aviso: no pude reiniciar $unit; se aplicará al volver a iniciarlo"
+        }
+    done
+    return 0
+}
+
+plugin_exclude() {
+    local id="$1" was_excluded=0
+    valid_plugin_id "$id" || { say "error: id de plugin inválido"; return 1; }
+    plugin_state_has "$id" && was_excluded=1 || true
+    local dir
+    if ! dir="$(plugin_dir_for_id "$id")"; then
+        if ((was_excluded == 0)); then
+            say "error: no encuentro el plugin '$id' (¿desinstalado?)"
+            return 1
+        fi
+    fi
+    plugin_needles "$id"
+    if ((${#PLUGIN_UNITS[@]} == 0 && ${#PLUGIN_MATCH_NEEDLES[@]} == 0)); then
+        say "error: el plugin $id no tiene servicios ni procesos propios que excluir"
+        return 1
+    fi
+    if ! bypass_master_on; then
+        return 1
+    fi
+    local unit applied=0
+    local -a written=()
+    for unit in "${PLUGIN_UNITS[@]}"; do
+        if plugin_dropin_write "$id" "$unit"; then
+            written+=("$unit")
+            applied=1
+        else
+            say "aviso: no pude escribir el drop-in de $unit"
+        fi
+    done
+    if ((${#PLUGIN_UNITS[@]} > 0 && applied == 0)); then
+        say "error: no pude escribir ningún drop-in de systemd para $id"
+        return 1
+    fi
+    if ((applied)); then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+        plugin_restart_units
+    fi
+    migrate_plugin_pids "$id" in
+    if ! plugin_state_add "$id"; then
+        say "error: no pude guardar la lista de plugins excluidos"
+        if ((was_excluded == 0)); then
+            migrate_plugin_pids "$id" out
+            for unit in "${written[@]}"; do plugin_dropin_remove_unit "$unit"; done
+            if ((applied)); then
+                systemctl --user daemon-reload >/dev/null 2>&1 || true
+                plugin_restart_units
+            fi
+            if ! bypass_desired_on; then bypass_master_off || true; fi
+        fi
+        return 1
+    fi
+    log_event "plugin-bypass" "on $id units=${PLUGIN_UNITS[*]:-none} migrated=$APP_MIGRATED"
+    return 0
+}
+
+plugin_include() {
+    local id="$1" was_excluded=0
+    valid_plugin_id "$id" || { say "error: id de plugin inválido"; return 1; }
+    plugin_state_has "$id" && was_excluded=1 || true
+    plugin_needles "$id"
+    local unit applied=0
+    local -a touched=()
+    for unit in "${PLUGIN_UNITS[@]}"; do
+        if grep -Fq -- "$PLUGIN_DROPIN_MARK" "$PLUGIN_UNIT_DIR/$unit.d/$PLUGIN_DROPIN_NAME" 2>/dev/null; then
+            plugin_dropin_remove_unit "$unit"
+            touched+=("$unit")
+            applied=1
+        fi
+    done
+    if ((applied)); then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+        plugin_restart_units
+    fi
+    migrate_plugin_pids "$id" out
+    if ! plugin_state_remove "$id"; then
+        say "error: no pude actualizar la lista de plugins excluidos"
+        return 1
+    fi
+    if ! bypass_desired_on; then
+        if ! bypass_master_off; then
+            return 1
+        fi
+    else
+        bypass_master_on || return 1
+    fi
+    if ((was_excluded)) || ((applied)); then
+        log_event "plugin-bypass" "off $id units=${touched[*]:-none} migrated=$APP_RESTORED"
+    fi
+    return 0
+}
+
+plugin_toggle() {
+    local id="$1"
+    if plugin_state_has "$id"; then
+        plugin_include "$id"
+    else
+        plugin_exclude "$id"
+    fi
+}
+
 app_is_our_override() {
     local file="$1"
     [[ -f "$file" ]] || return 1
@@ -1226,12 +2222,21 @@ app_original_desktop_file() {
 }
 
 desktop_wrap_content() {
-    local source="$1" wrapper_exec="$APPS_WRAPPER"
-    if [[ "$wrapper_exec" == *" "* || "$wrapper_exec" == *$'\t'* ]]; then
-        wrapper_exec="\"${wrapper_exec//\"/\\\"}\""
+    local source="$1" family="${2:-}" wrapper_exec="$APPS_WRAPPER" exec_prefix
+    if [[ -n "$family" ]]; then
+        wrapper_exec="$APPS_BROWSER_WRAPPER"
+        if [[ "$wrapper_exec" == *" "* || "$wrapper_exec" == *$'\t'* ]]; then
+            wrapper_exec="\"${wrapper_exec//\"/\\\"}\""
+        fi
+        exec_prefix="$wrapper_exec $(browser_scope_prefix_for_family "$family") -- "
+    else
+        if [[ "$wrapper_exec" == *" "* || "$wrapper_exec" == *$'\t'* ]]; then
+            wrapper_exec="\"${wrapper_exec//\"/\\\"}\""
+        fi
+        exec_prefix="$wrapper_exec -- "
     fi
     printf '%s\n' "$APPS_DESKTOP_MARK"
-    awk -v prefix="Exec=$wrapper_exec -- " '
+    awk -v prefix="Exec=$exec_prefix" '
         {
             line = $0
             sub(/\r$/, "", line)
@@ -1262,77 +2267,60 @@ app_restore_desktop_original() {
 # --- migración de procesos entre app.slice y chromebypass.slice
 
 APP_MATCH_NEEDLES=()
+APP_FLATPAK_ID=""
+MIGRATE_PRECOMPUTED=0
 
+app_needle_add() {
+    local value="$1" existing
+    [[ -n "$value" ]] || return 0
+    for existing in "${APP_MATCH_NEEDLES[@]}"; do
+        [[ "$existing" == "$value" ]] && return 0
+    done
+    APP_MATCH_NEEDLES+=("$value")
+}
+
+# Rellena APP_MATCH_NEEDLES (y APP_FLATPAK_ID para Flatpak) con lo necesario
+# para encontrar los procesos de una app: navegadores Chromium incluidos, con
+# sus variantes Beta/Dev/Canary, binarios alternativos y Flatpak.
 app_needles() {
-    local id="$1" file exec_line tok resolved idx c quote token
+    local id="$1" file family fid tok resolved
     APP_MATCH_NEEDLES=()
+    APP_FLATPAK_ID=""
     if app_id_is_chrome "$id"; then
-        APP_MATCH_NEEDLES=("/opt/google/chrome/chrome")
+        app_needle_add "/opt/google/chrome/chrome"
         return 0
     fi
     file="$(app_original_desktop_file "$id" 2>/dev/null || true)"
     [[ -n "$file" ]] || return 1
-    exec_line="$(desktop_field "$file" Exec)"
-    [[ -n "$exec_line" ]] || return 1
-    local -a tokens=()
-    token=""
-    quote=""
-    for ((idx = 0; idx < ${#exec_line}; idx++)); do
-        c="${exec_line:idx:1}"
-        if [[ -n "$quote" ]]; then
-            if [[ "$c" == "$quote" ]]; then
-                quote=""
-            elif [[ "$c" == "\\" && "$quote" == '"' ]] && ((idx + 1 < ${#exec_line})); then
-                idx=$((idx + 1))
-                token+="${exec_line:idx:1}"
-            else
-                token+="$c"
-            fi
-        else
-            case "$c" in
-                '"' | "'") quote="$c" ;;
-                ' ' | $'\t')
-                    if [[ -n "$token" ]]; then
-                        tokens+=("$token")
-                        token=""
-                    fi
-                    ;;
-                '\\')
-                    if ((idx + 1 < ${#exec_line})); then
-                        idx=$((idx + 1))
-                        token+="${exec_line:idx:1}"
-                    fi
-                    ;;
-                *) token+="$c" ;;
-            esac
+    family="$(chromium_browser_family_for_desktop "$id" "$file" 2>/dev/null || true)"
+    if [[ -n "$family" ]]; then
+        while IFS= read -r tok; do
+            [[ -n "$tok" ]] && app_needle_add "$tok"
+        done < <(browser_family_extra_needles "$family")
+    fi
+    if ! desktop_launch_prefix "$file"; then
+        ((${#APP_MATCH_NEEDLES[@]} > 0))
+        return
+    fi
+    tok="$DESKTOP_COMMAND"
+    if [[ "${tok##*/}" == "flatpak" ]]; then
+        fid="$(desktop_flatpak_app_id "$file" 2>/dev/null || true)"
+        if [[ -n "$fid" ]]; then
+            APP_FLATPAK_ID="$fid"
+            app_needle_add "$fid"
+            return 0
         fi
-    done
-    [[ -n "$token" ]] && tokens+=("$token")
-    idx=0
-    while ((idx < ${#tokens[@]})); do
-        tok="${tokens[idx]}"
-        if [[ "${tok##*/}" == "env" ]]; then
-            idx=$((idx + 1))
-            continue
-        fi
-        if [[ "$tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-            idx=$((idx + 1))
-            continue
-        fi
-        break
-    done
-    ((idx < ${#tokens[@]})) || return 1
-    tok="${tokens[idx]}"
-    [[ "$tok" == %* ]] && return 1
+    fi
+    [[ "$tok" == %* ]] && { ((${#APP_MATCH_NEEDLES[@]} > 0)); return; }
     case "${tok##*/}" in
-        sh | bash | dash | zsh | fish | python | python3 | node | bun | perl | ruby) return 1 ;;
+        sh | bash | dash | zsh | fish | python | python3 | node | bun | perl | ruby)
+            ((${#APP_MATCH_NEEDLES[@]} > 0))
+            return
+            ;;
     esac
     resolved="$(command -v -- "$tok" 2>/dev/null || true)"
-    [[ -n "$resolved" ]] && APP_MATCH_NEEDLES+=("$resolved")
-    APP_MATCH_NEEDLES+=("$tok")
-    if [[ "${tok##*/}" == "flatpak" ]] && ((idx + 2 < ${#tokens[@]})); then
-        APP_MATCH_NEEDLES+=("${tokens[idx + 2]}")
-    fi
+    [[ -n "$resolved" ]] && app_needle_add "$resolved"
+    app_needle_add "$tok"
     ((${#APP_MATCH_NEEDLES[@]} > 0))
 }
 
@@ -1341,21 +2329,51 @@ pid_cgroup() {
 }
 
 pid_matches_app() {
-    local id="$1" pid="$2" exe needle arg n
-    exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
-    [[ -n "$exe" ]] || return 1
-    for needle in "${APP_MATCH_NEEDLES[@]}"; do
-        [[ -n "$needle" ]] || continue
-        if [[ "$exe" == "$needle" || "${exe##*/}" == "${needle##*/}" ]]; then
+    local id="$1" pid="$2" exe needle arg n cg
+    if [[ -n "$APP_FLATPAK_ID" ]]; then
+        if [[ -r "/proc/$pid/environ" ]] &&
+            tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -Fxq "FLATPAK_ID=$APP_FLATPAK_ID"; then
             return 0
         fi
-    done
+        cg="$(pid_cgroup "$pid")"
+        case "$cg" in
+            */app-flatpak-"$APP_FLATPAK_ID"-*.scope | */app-flatpak-"$APP_FLATPAK_ID".scope)
+                return 0 ;;
+        esac
+    fi
+    exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+    if [[ -n "$APP_FLATPAK_ID" ]]; then
+        case "$exe" in
+            */flatpak/app/"$APP_FLATPAK_ID"/*) return 0 ;;
+            */.flatpak/app/"$APP_FLATPAK_ID"/*) return 0 ;;
+            /app/"$APP_FLATPAK_ID"/* | /app/*/"$APP_FLATPAK_ID"/*) return 0 ;;
+        esac
+    fi
+    if [[ -n "$exe" ]]; then
+        for needle in "${APP_MATCH_NEEDLES[@]}"; do
+            [[ -n "$needle" ]] || continue
+            [[ "$needle" == "$APP_FLATPAK_ID" ]] && continue
+            if [[ "$exe" == "$needle" || "${exe##*/}" == "${needle##*/}" ]]; then
+                return 0
+            fi
+        done
+    fi
+    n=0
+    if [[ -n "$APP_FLATPAK_ID" ]]; then
+        while IFS= read -r -d '' arg; do
+            ((n++)) || true
+            [[ "$arg" == "$APP_FLATPAK_ID" ]] && return 0
+            ((n >= 16)) && break
+        done <"/proc/$pid/cmdline" 2>/dev/null || true
+    fi
+    [[ -n "$exe" ]] || return 1
     n=0
     while IFS= read -r -d '' arg; do
         ((n++)) || true
-        ((n > 3)) && break
+        ((n > 4)) && break
         for needle in "${APP_MATCH_NEEDLES[@]}"; do
             [[ -n "$needle" ]] || continue
+            [[ "$needle" == "$APP_FLATPAK_ID" ]] && continue
             if [[ "$arg" == "$needle" || "${arg##*/}" == "${needle##*/}" ]]; then
                 return 0
             fi
@@ -1380,7 +2398,10 @@ migrate_app_pids() {
     APP_MIGRATED=0
     APP_RESTORED=0
     APP_REOPEN=0
-    app_needles "$id" || return 0
+    if [[ "$MIGRATE_PRECOMPUTED" != "1" ]]; then
+        app_needles "$id" || return 0
+    fi
+    ((${#APP_MATCH_NEEDLES[@]})) || return 0
     local uid; uid="$(id -u)"
     local -A ppids=() children=() cgroups=() side=() self_anc=()
     local d p line rest state ppid cg
@@ -1509,6 +2530,21 @@ migrate_app_pids() {
     return 0
 }
 
+# Mueve los procesos de un plugin de Omarchy (p. ej. Omdrop) entre app.slice y
+# chromebypass.slice usando los mismos needles que sus unidades systemd.
+migrate_plugin_pids() {
+    local id="$1" direction="$2" old_pre="$MIGRATE_PRECOMPUTED"
+    plugin_needles "$id"
+    ((${#PLUGIN_MATCH_NEEDLES[@]})) || return 0
+    APP_MATCH_NEEDLES=("${PLUGIN_MATCH_NEEDLES[@]}")
+    APP_FLATPAK_ID=""
+    MIGRATE_PRECOMPUTED=1
+    migrate_app_pids "plugin-$id" "$direction"
+    MIGRATE_PRECOMPUTED="$old_pre"
+    APP_MATCH_NEEDLES=()
+    APP_FLATPAK_ID=""
+}
+
 app_exclude() {
     local id="$1"
     [[ -n "$id" ]] || { say "error: falta el id .desktop"; return 1; }
@@ -1540,8 +2576,9 @@ app_exclude() {
             : >"$backup_none"
         fi
     fi
-    local wrapped
-    wrapped="$(desktop_wrap_content "$src")"
+    local wrapped family=""
+    family="$(chromium_browser_family_for_desktop "$id" "$src" 2>/dev/null || true)"
+    wrapped="$(desktop_wrap_content "$src" "$family")"
     write_user_file "$user" "$wrapped" 644 || { say "error: no pude escribir $user"; return 1; }
     local was_excluded=0
     apps_state_has "$id" && was_excluded=1 || true
@@ -1554,6 +2591,11 @@ app_exclude() {
         return 1
     fi
     migrate_app_pids "$id" in
+    if [[ -n "$family" ]] && ((APP_MIGRATED)); then
+        restart_chrome_network "$family"
+        sleep 0.2
+        migrate_app_pids "$id" in
+    fi
     log_event "app-bypass" "on $id migrated=$APP_MIGRATED"
     return 0
 }
@@ -1561,11 +2603,19 @@ app_exclude() {
 app_include() {
     local id="$1"
     [[ -n "$id" ]] || { say "error: falta el id .desktop"; return 1; }
-    local was_excluded=0
+    local was_excluded=0 src="" family=""
     apps_state_has "$id" && was_excluded=1 || true
+    src="$(app_original_desktop_file "$id" 2>/dev/null || true)"
+    if [[ -n "$src" ]]; then
+        family="$(chromium_browser_family_for_desktop "$id" "$src" 2>/dev/null || true)"
+    fi
     app_restore_desktop_original "$id" || { say "error: no pude restaurar el .desktop de $id"; return 1; }
     apps_remove "$id" || { say "error: no pude actualizar la lista de apps excluidas"; return 1; }
     migrate_app_pids "$id" out
+    if [[ -n "$family" ]] && ((APP_RESTORED)); then
+        restart_chrome_network "$family"
+        sleep 0.2
+    fi
     if ! bypass_desired_on; then
         bypass_master_off || return 1
     else
@@ -1628,7 +2678,7 @@ chrome_bypass_on() {
     migrate_existing_chrome
     ((CHROME_MIGRATED)) && need_restart=1
     if ((need_restart)); then
-        restart_chrome_network
+        restart_chrome_network chrome-stable
         sleep 0.3
         if [[ -n "$(chrome_pids_outside_slice || true)" ]]; then
             migrate_existing_chrome
@@ -1668,7 +2718,7 @@ chrome_bypass_off() {
         bypass_master_off || return 1
     fi
     if ((was_in_slice)) || ((APP_RESTORED)); then
-        restart_chrome_network
+        restart_chrome_network chrome-stable
         sleep 0.2
     fi
     return 0
@@ -1914,7 +2964,7 @@ sudo_prime() {
         off)
             need_files=0
             ;;
-        chrome-on | chrome-off | app-on | app-off | app-toggle)
+        chrome-on | chrome-off | app-on | app-off | app-toggle | plugin-on | plugin-off | plugin-toggle)
             chrome_system_files_ok || need_files=1
             ;;
         on)
@@ -2268,11 +3318,14 @@ rotate() {
 # ------------------------------------------------------- listado de apps
 
 list_apps_mode() {
-    local id file name icon comment rel dir data_dir first=1 excluded
+    local id file name icon comment rel dir data_dir base entry meta pid pname pdesc
+    local browser_family is_chrome arg first=1 excluded
     local desktop_names="${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_DESKTOP:-}:${DESKTOP_SESSION:-}"
-    local -A seen=()
+    local -A seen=() plugin_seen=()
     local -a dirs=("$APPS_DESKTOP_DIR")
     local -a data_dirs=()
+    local language_candidates
+    language_candidates="$(desktop_language_candidates)"
     IFS=':' read -ra data_dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     for data_dir in "${data_dirs[@]}"; do
         [[ -n "$data_dir" ]] && dirs+=("$data_dir/applications")
@@ -2287,15 +3340,19 @@ list_apps_mode() {
             id="${rel//\//-}"
             [[ -z "${seen[$id]:-}" ]] || continue
             seen[$id]=1
-            local parsed typehid
-            parsed="$(awk -v desktops="$desktop_names" '
+            local parsed
+            parsed="$(awk -v desktops="$desktop_names" -v cands="$language_candidates" '
                 function matches(list,    n, a, i) {
                     n = split(list, a, ";")
                     for (i = 1; i <= n; i++)
                         if (a[i] != "" && index(":" desktops ":", ":" a[i] ":") > 0) return 1
                     return 0
                 }
-                BEGIN { sec = 0; type = ""; name = ""; icon = ""; comment = ""; hidden = 0; only = ""; notshow = "" }
+                BEGIN {
+                    sec = 0; type = ""; name = ""; icon = ""; comment = ""; exec = ""
+                    hidden = 0; only = ""; notshow = ""
+                    nc = split(cands, langs, "|")
+                }
                 /^\[/ {
                     if ($0 == "[Desktop Entry]") sec = 1
                     else if (sec) sec = 0
@@ -2315,39 +3372,97 @@ list_apps_mode() {
                     else if (k == "Hidden" && v == "true") hidden = 1
                     else if (k == "OnlyShowIn") only = v
                     else if (k == "NotShowIn") notshow = v
+                    else if (k ~ /^Name\[[^]]+\]$/) {
+                        loc = substr(k, 6, length(k) - 6)
+                        if (!(loc in nameLoc) || nameLoc[loc] == "") nameLoc[loc] = v
+                    }
+                    else if (k ~ /^Comment\[[^]]+\]$/) {
+                        loc = substr(k, 9, length(k) - 9)
+                        if (!(loc in commentLoc) || commentLoc[loc] == "") commentLoc[loc] = v
+                    }
                 }
                 END {
                     if (type != "" && type != "Application") hidden = 1
                     if (only != "" && !matches(only)) hidden = 1
                     if (notshow != "" && matches(notshow)) hidden = 1
-                    if (!hidden && name != "" && exec != "") {
-                        gsub(/\t/, " ", name); gsub(/\t/, " ", icon); gsub(/\t/, " ", comment)
-                        printf "%s\t%s\t%s\n", name, icon, comment
+                    if (hidden || name == "" || exec == "") exit 0
+                    finalName = name
+                    finalComment = comment
+                    for (i = 1; i <= nc; i++) {
+                        loc = langs[i]
+                        if ((loc in nameLoc) && nameLoc[loc] != "") { finalName = nameLoc[loc]; break }
                     }
+                    for (i = 1; i <= nc; i++) {
+                        loc = langs[i]
+                        if ((loc in commentLoc) && commentLoc[loc] != "") { finalComment = commentLoc[loc]; break }
+                    }
+                    gsub(/\t/, " ", finalName)
+                    gsub(/\t/, " ", icon)
+                    gsub(/\t/, " ", finalComment)
+                    printf "%s\t%s\t%s\n", finalName, icon, finalComment
                 }
             ' "$file" 2>/dev/null || true)"
             [[ -n "$parsed" ]] || continue
             IFS=$'\t' read -r name icon comment <<<"$parsed"
             excluded=0
+            browser_family=""
             if app_id_is_chrome "$id"; then
+                browser_family="$(chromium_browser_family_for_desktop "$id" "$file" 2>/dev/null || true)"
+                [[ -n "$browser_family" ]] || browser_family="chrome-stable"
                 [[ "$(chrome_desired_state)" == "on" ]] && excluded=1
             else
+                browser_family="$(chromium_browser_family_for_desktop "$id" "$file" 2>/dev/null || true)"
                 apps_state_has "$id" && excluded=1 || true
             fi
+            is_chrome=0
+            [[ -n "$browser_family" ]] && is_chrome=1
             local rec="$id"$'\t'"$name"$'\t'"$icon"$'\t'"$comment"$'\t'"$excluded"
             if ((JSON_OUT)); then
                 ((first)) || printf ','
                 first=0
-                printf '{"id":"%s","name":"%s","icon":"%s","comment":"%s","chrome":%s,"excluded":%s}' \
+                printf '{"id":"%s","kind":"app","name":"%s","icon":"%s","comment":"%s","chrome":%s,"browser":"%s","excluded":%s}' \
                     "$(json_escape "$id")" "$(json_escape "$name")" "$(json_escape "$icon")" \
                     "$(json_escape "$comment")" \
-                    "$( [[ "$id" == "google-chrome.desktop" || "$id" == "com.google.Chrome.desktop" ]] && echo true || echo false )" \
+                    "$( ((is_chrome)) && echo true || echo false )" \
+                    "$(json_escape "$browser_family")" \
                     "$( ((excluded)) && echo true || echo false )"
             else
                 rows+=("$rec")
             fi
         done < <(find "$dir" -type f -name '*.desktop' -print0 2>/dev/null | sort -z)
     done
+
+    # Plugins de Omarchy instalados (como Omdrop): se pueden excluir igual que
+    # una app; no aparecen los que no tienen procesos ni servicios propios.
+    for base in "${PLUGIN_DIRS[@]}"; do
+        [[ -d "$base" ]] || continue
+        while IFS= read -r -d '' entry; do
+            meta="$(manifest_metadata "$entry")"
+            IFS=$'\t' read -r pid pname pdesc <<<"$meta"
+            valid_plugin_id "$pid" || continue
+            [[ "$pid" == "omarchy-rotate" ]] && continue
+            [[ -z "${plugin_seen[$pid]:-}" ]] || continue
+            plugin_seen[$pid]=1
+            plugin_needles "$pid"
+            if ((${#PLUGIN_MATCH_NEEDLES[@]} == 0 && ${#PLUGIN_UNITS[@]} == 0)); then
+                continue
+            fi
+            [[ -n "$pname" ]] || pname="$pid"
+            excluded=0
+            plugin_state_has "$pid" && excluded=1 || true
+            if ((JSON_OUT)); then
+                ((first)) || printf ','
+                first=0
+                printf '{"id":"%s","kind":"plugin","name":"%s","icon":"application-x-addon","comment":"%s","chrome":false,"browser":"","excluded":%s}' \
+                    "$(json_escape "$pid")" "$(json_escape "$pname")" \
+                    "$(json_escape "$pdesc")" \
+                    "$( ((excluded)) && echo true || echo false )"
+            else
+                rows+=("$pid"$'\t'"$pname"$'\t'"application-x-addon"$'\t'"$pdesc"$'\t'"$excluded")
+            fi
+        done < <(find -L "$base" -mindepth 2 -maxdepth 2 -name manifest.json -print0 2>/dev/null | LC_ALL=C sort -z)
+    done
+
     if ((JSON_OUT)); then
         printf ']\n'
     else
@@ -2416,8 +3531,12 @@ if [[ "$MODE" == "status" ]]; then
     local_apps=()
     mapfile -t local_apps < <(apps_excluded_list)
     apps_count=${#local_apps[@]}
+    local_plugins=()
+    mapfile -t local_plugins < <(plugin_state_list)
+    plugins_count=${#local_plugins[@]}
     any_excluded=0
-    if ((chrome_excluded || apps_count > 0)); then any_excluded=1; fi
+    if ((chrome_excluded || apps_count > 0 || plugins_count > 0)); then any_excluded=1; fi
+    history_json="$(rotation_history_json)"
     mtu_raw="$(cat "/sys/class/net/$WARP_IF/mtu" 2>/dev/null || true)"
     [[ "$mtu_raw" =~ ^[0-9]+$ ]] || mtu_raw=""
     last_ok_line="$(grep -E '\] ok ' "$HISTORY" 2>/dev/null | tail -n1 || true)"
@@ -2449,18 +3568,23 @@ if [[ "$MODE" == "status" ]]; then
             [[ -n "$apps_json" ]] && apps_json+=","
             apps_json+="\"$(json_escape "$app_entry")\""
         done
-        printf '{"service_active":%s,"warp_state":"%s","warp_connected":%s,"v4_block":"%s","v4_block_active":%s,"watchdog_active":%s,"v6_down":%s,"egress_v4":"%s","egress_v6":"%s","chrome_excluded":%s,"apps_excluded":[%s],"excluded_count":%d,"any_excluded":%s,"bypass_table":"%s","bypass_table_active":%s,"bypass_enabled":%s,"bypass_active":%s,"bypass_watch_active":%s,"chrome_wrapper_installed":%s,"chrome_pids_outside":%d,"mtu":%s,"quota_limited":%s,"last_rotate":%d,"cooldown_remaining":%d,"last_ok":"%s","last_fail":"%s","fast":%s}\n' \
+        plugins_json=""
+        for plugin_entry in "${local_plugins[@]}"; do
+            [[ -n "$plugins_json" ]] && plugins_json+=","
+            plugins_json+="\"$(json_escape "$plugin_entry")\""
+        done
+        printf '{"service_active":%s,"warp_state":"%s","warp_connected":%s,"v4_block":"%s","v4_block_active":%s,"watchdog_active":%s,"v6_down":%s,"egress_v4":"%s","egress_v6":"%s","chrome_excluded":%s,"apps_excluded":[%s],"plugins_excluded":[%s],"excluded_count":%d,"any_excluded":%s,"bypass_table":"%s","bypass_table_active":%s,"bypass_enabled":%s,"bypass_active":%s,"bypass_watch_active":%s,"chrome_wrapper_installed":%s,"chrome_pids_outside":%d,"mtu":%s,"quota_limited":%s,"last_rotate":%d,"cooldown_remaining":%d,"last_ok":"%s","last_fail":"%s","history":%s,"fast":%s}\n' \
             "$(json_bool "$svc_active")" "$(json_escape "$raw_st")" \
             "$( [[ "$raw_st" == "connected" ]] && echo true || echo false )" \
             "$(json_escape "$blq")" "$block_active_json" "$(json_bool "$wd_active")" \
             "$( [[ -e "$DOWN_FLAG" ]] && echo true || echo false )" \
             "$(json_escape "$eg4")" "$(json_escape "$eg6")" \
-            "$(json_bool "$chrome_excluded")" "$apps_json" "$((apps_count + chrome_excluded))" "$(json_bool "$any_excluded")" \
+            "$(json_bool "$chrome_excluded")" "$apps_json" "$plugins_json" "$((apps_count + chrome_excluded + plugins_count))" "$(json_bool "$any_excluded")" \
             "$(json_escape "$ctab")" "$bypass_active_json" "$(json_bool "$cunit_enabled")" \
             "$(json_bool "$cunit_active")" "$(json_bool "$cwatch_active")" \
             "$(json_bool "$cwrap_installed")" "$ch_out" "$mtu_json" "$quota_json" \
             "$last_epoch" "$cooldown_left" "$(json_escape "$last_ok_line")" \
-            "$(json_escape "$last_fail_line")" "$(json_bool "$FAST")"
+            "$(json_escape "$last_fail_line")" "$history_json" "$(json_bool "$FAST")"
         exit 0
     fi
     say "servicio:     $svc"
@@ -2469,7 +3593,8 @@ if [[ "$MODE" == "status" ]]; then
     say "watchdog:     $wd"
     say "v6 caído:     $([[ -e "$DOWN_FLAG" ]] && echo "sí (bloqueo retirado)" || echo no)"
     say "chrome:       preferencia=$(chrome_state_saved), tabla=$ctab, unidad=$cunit, vigilancia=$cwatch, lanzador=$cwrap, fuera de slice=$ch_out"
-    say "apps:         excluidas=$( [[ ${#local_apps[@]} -gt 0 ]] && printf '%s' "${local_apps[*]}" || echo "ninguna" ), total=$((apps_count + chrome_excluded))"
+    say "apps:         excluidas=$( [[ ${#local_apps[@]} -gt 0 ]] && printf '%s' "${local_apps[*]}" || echo "ninguna" ), total=$((apps_count + chrome_excluded + plugins_count))"
+    say "plugins:      excluidos=$( [[ ${#local_plugins[@]} -gt 0 ]] && printf '%s' "${local_plugins[*]}" || echo "ninguno" )"
     say "mtu:          $(cat "/sys/class/net/$WARP_IF/mtu" 2>/dev/null || echo "?")"
     say "egress v6:    ${eg6:-ninguno}"
     say "egress v4:    ${eg4:-ninguno}"
@@ -2554,6 +3679,29 @@ if [[ "$MODE" == "app-on" || "$MODE" == "app-off" || "$MODE" == "app-toggle" ]];
         say "listo: $APP_ID excluida de WARP (sale por la conexión normal, sin rotar)"
     else
         say "listo: $APP_ID incluida en WARP (sin rotar)"
+    fi
+    exit 0
+fi
+
+if [[ "$MODE" == "plugin-on" || "$MODE" == "plugin-off" || "$MODE" == "plugin-toggle" ]]; then
+    check_rule
+    sudo_prime
+    ensure_packages
+    rc=0
+    case "$MODE" in
+        plugin-on) plugin_exclude "$PLUGIN_ID_ARG" || rc=$? ;;
+        plugin-off) plugin_include "$PLUGIN_ID_ARG" || rc=$? ;;
+        plugin-toggle) plugin_toggle "$PLUGIN_ID_ARG" || rc=$? ;;
+    esac
+    finish_rule
+    ((rc == 0)) || die "no pude aplicar el cambio de exclusión del plugin $PLUGIN_ID_ARG"
+    if [[ "$MODE" == "plugin-toggle" ]]; then
+        if plugin_state_has "$PLUGIN_ID_ARG"; then MODE="plugin-on"; else MODE="plugin-off"; fi
+    fi
+    if [[ "$MODE" == "plugin-on" ]]; then
+        say "listo: plugin $PLUGIN_ID_ARG excluido de WARP (sale por la conexión normal, sin rotar)"
+    else
+        say "listo: plugin $PLUGIN_ID_ARG incluido en WARP (sin rotar)"
     fi
     exit 0
 fi

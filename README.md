@@ -1,7 +1,8 @@
 # ipRotate for Omarchy
 
 An Omarchy bar widget for Cloudflare WARP: connection state, IPv4 block,
-egress address, IP rotation, power, and per-app exclusion in hot.
+egress address, IP rotation, power, and per-app and per-plugin exclusion in
+hot.
 
 It is a bar widget, not a standalone window: it loads inside `omarchy-shell`
 at login. The installer also adds an **ipRotate** entry to the app launcher,
@@ -17,42 +18,63 @@ drives internally.
 ## What works
 
 - **Bar entry with planet icon.** The planet is shown connected or
-  disconnected (urgent color). When WARP is connected and apps are excluded,
-  the excluded count is drawn small in the bottom-right corner of the icon,
-  with its bottom aligned to the icon and respecting the bar margins.
+  disconnected (urgent color). When WARP is connected and apps, browsers or
+  plugins are excluded, the excluded count is drawn small in the bottom-right
+  corner of the icon, with its bottom aligned to the icon and respecting the
+  bar margins.
 - **One-row compact panel (380 px).** Icon, name with live status, rotate
   button and power button in a single header row, followed by the IPv4 block
   state and the current egress address.
+- **Rotation details and history.** The panel shows the last rotation time,
+  a live cooldown countdown, and an expandable short history of recent
+  rotations with success/failure, time and old → new egress (or the failure
+  detail). History comes from the same log used by the engine.
 - **Rotate IP.** Rotates the WARP egress IP immediately (ignoring the
   cooldown) and turns WARP on first if it was off. The button spins while the
   helper works.
 - **Turn off.** Shown only while WARP is on; turns WARP off and removes the
   IPv4 block. Both header buttons are icon-only with tooltips.
-- **Applications outside WARP.** Any app from the menu, including Google
-  Chrome, can be excluded or included in hot. Changes apply immediately, also
-  to already-open apps, without reconnecting or rotating WARP.
-- **Nothing excluded on a fresh install.** Chrome and every other app stay on
-  WARP until you exclude them from the panel.
-- **Search and keyboard.** The search field receives focus when the panel
-  opens, shows a visible caret, filters as you type, and moves selection with
-  `↑`/`↓`; `Enter` toggles the selected app and `Esc` clears the query (a
-  second `Esc` closes the panel).
-- **Excluded-first ordering.** Excluded apps appear first and the rest
-  alphabetically, also inside search results. Deactivating an app returns it
-  to its alphabetical place and keyboard selection follows the same app.
+- **Applications and browsers outside WARP.** Any app from the menu can be
+  excluded or included in hot, including Google Chrome and other
+  Chromium-based browsers: Chromium, Brave, Microsoft Edge, Vivaldi and Opera,
+  in stable, Beta/Dev/Canary/Nightly/Snapshot editions, plus Flatpak packages.
+  Changes apply immediately, also to already-open apps, without reconnecting
+  or rotating WARP.
+- **Omarchy plugins outside WARP.** Installed Omarchy plugins that run their
+  own user services or processes can be excluded like an app — for example
+  **Omdrop** (`netmojo.omdrop`). The engine adds a user systemd drop-in to move
+  the plugin's service into `chromebypass.slice` and migrates running plugin
+  processes there in hot. The plugin installation and `/usr/share/omdrop` are
+  never modified.
+- **Nothing excluded on a fresh install.** Chrome, browsers, apps and plugins
+  stay on WARP until you exclude them from the panel. Updating keeps existing
+  exclusions.
+- **Search, filters and icons.** The search field receives focus when the
+  panel opens, shows app icons and localized `.desktop` names/comments
+  (following `~/.config/omarchy/language` or the session locale), folds
+  accents and matches every word. The **All / Excluded** filter buttons show
+  all entries or only what is currently outside WARP.
+- **Keyboard.** `↑`/`↓` move the selection, `PageUp`/`PageDown` page through
+  the list, `Home`/`End` jump to the ends, `Enter` toggles the selected app or
+  plugin, and `Esc` clears the query (a second `Esc` closes the panel).
+- **Excluded-first ordering.** Excluded apps and plugins appear first and the
+  rest alphabetically, also inside search results. Toggling an entry keeps the
+  selection on the same app or plugin across reordering.
 - **Automatic refresh.** Full status with egress probes and the app list
   refresh when the panel opens and after every action; local fast status
   refreshes periodically in the background. There is no refresh button, but
   IPC `refresh` is available.
 - **Omarchy integration.** Native components (`BarWidget`, `WidgetButton`,
-  `KeyboardPanel`, `Button`, `Toggle`, `TextField`, `BorderSurface`,
-  `WheelScroll`), active theme tokens, motion, English/Spanish translations,
-  and an app-launcher shortcut installed by `install.sh`.
+  `KeyboardPanel`, `Button`, `ButtonGroup`, `ToggleSwitch`, `TextField`,
+  `BorderSurface`, `Flickable`, `WheelScroll`), active theme tokens, motion,
+  English/Spanish translations, and an app-launcher shortcut installed by
+  `install.sh`.
 - **WARP rotation core.** Blocks IPv4 inside the tunnel so egress uses IPv6,
   reconnects in levels, verifies that the egress IP really changed, keeps a
   watchdog that lifts the block if IPv6 is lost, and honors cooldowns.
-- **Hot app exclusion.** Uses `cgroup v2` plus `nftables`; excluded apps leave
-  through the normal connection while the rest of the system stays on WARP.
+- **Hot exclusion.** Uses `cgroup v2` plus `nftables`; excluded apps,
+  browsers and plugins leave through the normal connection while the rest of
+  the system stays on WARP.
 - **Git-managed plugin.** Repo root is the plugin; `install.sh` installs,
   updates and uninstalls it as a git-managed Omarchy plugin, and the old
   standalone script is removed automatically when upgrading.
@@ -64,7 +86,7 @@ drives internally.
 - `bash`, `systemd`, `nftables`, `curl`, `sudo` and Cloudflare WARP
   (`warp-cli` / `warp-svc`).
 - Optional: `gum` for prompts, `notify-send` for error notifications, and
-  Google Chrome for Chrome exclusion.
+  Google Chrome or another supported Chromium browser for browser exclusion.
 
 Run the widget as your normal user; never as root. The engine asks for `sudo`
 only for the system operations that need it.
@@ -119,6 +141,30 @@ omarchy-shell omarchy-rotate refresh
 omarchy-shell omarchy-rotate rotate
 ```
 
+## Engine CLI
+
+The widget normally calls the bundled engine for you, but it can also be used
+directly for diagnostics or recovery:
+
+```bash
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --status --json --fast
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --list-apps --json
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --exclude-app <app.desktop>
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --include-app <app.desktop>
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --toggle-app <app.desktop>
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --exclude-plugin <plugin-id>
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --include-plugin <plugin-id>
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --toggle-plugin <plugin-id>
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --exclude-chrome
+~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --include-chrome
+```
+
+`--list-apps --json` returns both `.desktop` entries and installed plugins with
+`id`, `kind` (`app`/`plugin`), `name`, `icon`, `comment`, `chrome`, `browser`
+family and `excluded`. Chrome's historical IDs
+(`google-chrome.desktop`, `com.google.Chrome.desktop`) continue using the
+`chrome-bypass` preference and launcher as before.
+
 ## Environment variables
 
 The internal engine accepts the same environment variables as before:
@@ -134,7 +180,9 @@ AUTO_SUDOERS=0      # do not install the sudoers rule automatically
 KILL_SOCKETS=0      # do not cut opencode connections while rotating
 KILL_ALL=1          # cut all HTTPS (:443) if opencode has no connections
 POST_ROTATE_CMD=    # command to run after rotating
+WARP_HISTORY_MAX=6  # rotations shown in panel history (capped at 20)
 OMARCHY_ROTATE_SCRIPT=/path/omarchy-rotate.sh  # override the helper's bundled engine
+OMARCHY_LANGUAGE_FILE=/path/language  # override the language file for app names
 ```
 
 ## Your data
@@ -142,12 +190,17 @@ OMARCHY_ROTATE_SCRIPT=/path/omarchy-rotate.sh  # override the helper's bundled e
 | Path | Contents |
 | --- | --- |
 | `~/.config/omarchy/plugins/omarchy-rotate/` | Git-managed plugin, QML, helper and bundled engine. |
-| `~/.local/state/warp-rotate/` | State, rotation history, Chrome preference, excluded apps and `.desktop` backups. |
+| `~/.local/state/warp-rotate/` | State, rotation history, Chrome preference, excluded apps/plugins and `.desktop` backups. |
+| `~/.local/state/warp-rotate/excluded-apps` | Generic excluded `.desktop` IDs. |
+| `~/.local/state/warp-rotate/excluded-plugins` | Excluded plugin IDs such as `netmojo.omdrop`. |
+| `~/.local/state/warp-rotate/desktop-backup/` | Backups of user `.desktop` overrides replaced while an app is excluded. |
 | `~/.local/share/warp-rotate/warp-bypass-launch` | Launcher for generic excluded apps. |
+| `~/.local/share/warp-rotate/warp-bypass-browser` | Launcher for excluded Chromium browsers and Flatpak browsers. |
 | `~/.local/share/applications/google-chrome.desktop` and `com.google.Chrome.desktop` | Chrome overrides when Chrome exclusion is managed. |
-| `~/.local/share/applications/<app>.desktop` | Overrides only for generic excluded apps. |
+| `~/.local/share/applications/<app>.desktop` | Overrides only for excluded apps and browsers. |
 | `~/.local/share/applications/omarchy-rotate.desktop` | App-launcher shortcut to the widget popup. |
 | `~/.config/systemd/user/omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf` | User drop-in for Chrome bypass. |
+| `~/.config/systemd/user/<plugin-unit>.d/10-iprotate-bypass.conf` | Drop-in that puts an excluded plugin's user service in `chromebypass.slice` (for Omdrop: `airdrop-receiver.service.d/10-iprotate-bypass.conf`). |
 | `~/.config/opencode/plugin/warp-rotate.ts` | Optional opencode quota-rotation plugin, regenerated when it exists. |
 
 System files applied on demand by the engine:
@@ -159,7 +212,9 @@ System files applied on demand by the engine:
 - `/usr/local/bin/chrome-warp-bypass`
 - `/etc/sudoers.d/warp-rotate`
 
-Nothing inside `/usr/share/omarchy/` is modified.
+Nothing inside `/usr/share/omarchy/` or `/usr/share/omdrop/` is modified, and
+the engine only adds user drop-ins for plugin units in
+`~/.config/systemd/user/`.
 
 ## Test the backend alone
 
@@ -169,8 +224,10 @@ printf '%s\n' '{"cmd":"fast"}' '{"cmd":"apps"}' '{"cmd":"quit"}' \
   | python3 rotate_helper.py
 ```
 
-The helper speaks one JSON object per line on stdin/stdout. Add `2>` to see
-diagnostics. The engine can also be inspected directly while debugging:
+The helper speaks one JSON object per line on stdin/stdout. It also accepts
+`{"cmd":"set-plugin","plugin":"netmojo.omdrop","excluded":true}` (and
+`false`) alongside `set-app`. Add `2>` to see diagnostics. The engine can also
+be inspected directly while debugging:
 
 ```bash
 ~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --status
@@ -180,7 +237,7 @@ diagnostics. The engine can also be inspected directly while debugging:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 -m py_compile helper/*.py
 omarchy plugin validate .
 bash -n install.sh
@@ -200,11 +257,13 @@ desktop-entry validation on every push to `main` and on pull requests.
 - `helper/rotate_helper.py` is a persistent Python process that talks
   newline-delimited JSON to QML and runs `helper/omarchy-rotate.sh` with
   `WARP_ROTATE_NO_TTY=1` and `NOTIFY=0` (no terminal, no duplicate
-  notifications).
+  notifications). It validates and normalizes app/plugin entries, including
+  `kind`, `icon` and browser family.
 - Fast status refreshes every few seconds; full status with egress probes and
-  the app list refresh on open, on `refresh` IPC and after actions.
-- The UI uses native Omarchy components, active theme tokens and English /
-  Spanish translations.
+  the app/plugin list refresh on open, on `refresh` IPC and after actions.
+- The UI uses native Omarchy components, active theme tokens, app icons
+  resolved locally with `Quickshell.iconPath`/`Util.fileUrl`, localized names
+  and English/Spanish translations.
 
 ### WARP rotation
 
@@ -214,13 +273,24 @@ desktop-entry validation on every push to `main` and on pull requests.
   the machine does not lose connectivity.
 - Forces WARP reconnects in levels and confirms the IPv6 egress address really
   changed.
-- State and history live in `~/.local/state/warp-rotate/`.
+- State and history live in `~/.local/state/warp-rotate/`; the panel reads
+  the last rotations from `history.log` and the last-rotation timestamp from
+  `last-rotate`.
 
-### App exclusion (Chrome and generic apps)
+### App and browser exclusion
 
 - Each excluded app launches inside `chromebypass.slice` through a
-  `systemd-run` wrapper; generic apps use a `.desktop` override and Chrome uses
-  its own launcher.
+  `systemd-run` wrapper; generic apps use `warp-bypass-launch` and Chromium
+  browsers use `warp-bypass-browser` with a browser-family scope prefix
+  (`app-com.google.Chrome`, `app-org.chromium.Chromium`,
+  `app-com.brave.Browser`, etc.) so browsers and their network processes stay
+  in the slice.
+- Browser classification recognizes Chromium, Chrome stable/Beta/Dev/Canary,
+  Brave stable/Beta/Nightly, Edge stable/Beta/Dev/Canary, Vivaldi
+  stable/Snapshot and Opera stable/Beta/Developer by desktop ID, executable,
+  Flatpak ID and `/proc` environment/cgroup.
+- Legacy Chrome stable IDs keep using the historical
+  `/usr/local/bin/chrome-warp-bypass` launcher and `chrome-bypass` state file.
 - An `nftables` table (`inet chrome_bypass`) marks packets from that slice and
   masquerades them so they leave through the normal connection.
 - When exclusion is active, `ip warpv4block` accepts marked traffic before
@@ -229,8 +299,24 @@ desktop-entry validation on every push to `main` and on pull requests.
   when WARP recreates its firewall on connect or reload.
 - Disabling the last exclusion removes the tables and rules; apps return to
   WARP with the current IP without reconnecting.
-- Generic app state lives in `~/.local/state/warp-rotate/excluded-apps`; Chrome
-  keeps its own preference in `chrome-bypass` (`on`/`off`).
+- Generic app state lives in `~/.local/state/warp-rotate/excluded-apps`;
+  Chrome keeps its own preference in `chrome-bypass` (`on`/`off`).
+
+### Plugin exclusion (Omdrop and other Omarchy plugins)
+
+- Each installed plugin is listed from its `manifest.json` when it has user
+  services or own executables/processes; `netmojo.omdrop` resolves to its
+  `airdrop-receiver.service` user unit and the Omdrop executables under
+  `/usr/bin/omdrop` and `/usr/lib/omdrop-core/`.
+- Excluding a plugin writes the user drop-in
+  `~/.config/systemd/user/<unit>.d/10-iprotate-bypass.conf` with
+  `[Service] Slice=chromebypass.slice` (marked as managed), reloads the user
+  manager, restarts active units so the new slice applies, and migrates any
+  running plugin processes into `chromebypass.slice` using a transient scope.
+- Including the plugin removes only our drop-in, reloads the user manager,
+  restarts active units and moves its processes back to the normal app slice.
+- Root-side services (`owlyd`, `omdrop-radio`) and the Omdrop package or its
+  hardening are never touched.
 
 ## Troubleshooting
 
@@ -245,6 +331,11 @@ desktop-entry validation on every push to `main` and on pull requests.
   `omarchy restart shell`.
 - **Apps still go through WARP:** verify the app id with the panel search and
   check the state file and `systemctl is-active chromebypass.service`.
+- **Omdrop or another plugin still goes through WARP:** confirm the plugin is
+  marked excluded, check
+  `~/.config/systemd/user/airdrop-receiver.service.d/10-iprotate-bypass.conf`
+  (or the plugin's own unit drop-in), and inspect
+  `systemctl --user show airdrop-receiver.service -p Slice -p DropInPaths`.
 - **Rotation asks for a password:** run the engine once in a terminal with
   `--install-sudoers`, or let the helper's first rotation install the limited
   rule.

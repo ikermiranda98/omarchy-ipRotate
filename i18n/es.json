@@ -6,8 +6,8 @@
   "tooltip.loading": "ipRotate — leyendo estado…",
   "tooltip.busy": "ipRotate — trabajando…",
   "tooltip.excluded": {
-    "one": "%1 app excluida",
-    "other": "%1 apps excluidas"
+    "one": "%1 excluida",
+    "other": "%1 excluidas"
   },
   "status.connected": "Conectado",
   "status.disconnected": "Desconectado",
@@ -35,8 +35,8 @@
   "action.off.ok": "WARP apagado",
   "action.off.fail": "No se pudo apagar WARP",
   "action.app.fail": "No se pudo actualizar %1",
-  "action.app.excluded": "%1 excluida de WARP",
-  "action.app.included": "%1 incluida en WARP",
+  "action.app.excluded": "%1 fuera de WARP",
+  "action.app.included": "%1 de vuelta en WARP",
   "action.generic.ok": "Hecho",
   "action.generic.fail": "No se pudo completar la acción",
   "busy.rotate": "Rotando WARP…",
@@ -44,17 +44,31 @@
   "busy.off": "Apagando WARP…",
   "busy.app": "Actualizando %1…",
   "busy.generic": "Trabajando…",
-  "apps.title": "Aplicaciones fuera de WARP",
+  "apps.title": "Apps y plugins fuera de WARP",
   "apps.count": {
     "one": "%1 excluida",
     "other": "%1 excluidas"
   },
   "apps.none": "Ninguna excluida",
-  "apps.description": "Las apps activadas salen por tu conexión normal y no rotan con WARP.",
-  "apps.searchPlaceholder": "Buscar aplicaciones…",
+  "apps.description": "Las apps y plugins activados salen por tu conexión normal y no rotan con WARP.",
+  "apps.searchPlaceholder": "Buscar apps y plugins…",
   "apps.empty": "Ninguna aplicación coincide",
   "apps.loading": "Cargando aplicaciones…",
   "apps.footer": "Los cambios se aplican al instante, también en apps abiertas.",
   "error.helper": "No se encontró el script omarchy-rotate.sh. Ejecuta install.sh o define OMARCHY_ROTATE_SCRIPT.",
-  "error.generic": "No se pudo leer el estado de omarchy-rotate."
+  "error.generic": "No se pudo leer el estado de omarchy-rotate.",
+  "details.lastRotation": "Última rotación",
+  "details.never": "Nunca",
+  "details.cooldown": "Espera",
+  "details.ready": "Lista",
+  "details.history": "Historial de rotaciones",
+  "details.historyShow": "Ver historial (%1)",
+  "details.historyHide": "Ocultar historial",
+  "details.historyEmpty": "Sin rotaciones aún",
+  "history.ok": "OK",
+  "history.fail": "Falló",
+  "apps.plugin": "Plugin",
+  "apps.filter.all": "Todas",
+  "apps.filter.excluded": "Excluidas",
+  "apps.emptyExcluded": "Ninguna app o plugin excluido"
 }

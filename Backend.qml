@@ -53,6 +53,9 @@ Item {
   function setAppExcluded(id, excluded) {
     send({ "cmd": "set-app", "app": String(id || ""), "excluded": !!excluded })
   }
+  function setPluginExcluded(id, excluded) {
+    send({ "cmd": "set-plugin", "plugin": String(id || ""), "excluded": !!excluded })
+  }
 
   function setForeground(active) {
     var next = !!active
