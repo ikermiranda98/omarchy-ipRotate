@@ -73,7 +73,6 @@ BarWidget {
     bar: root.bar
     centerFigures: false
     text: root.barGlyph
-    opacity: root.statusLoaded && root.connected && root.excludedCount > 0 ? 0.35 : 1
     active: root.statusLoaded && !root.connected
     tooltipText: {
       if (!backend.ready || !root.statusLoaded)
@@ -100,12 +99,15 @@ BarWidget {
   Text {
     id: countOverlay
     visible: root.statusLoaded && root.connected && root.excludedCount > 0
-    anchors.centerIn: parent
+    anchors.left: parent.left
+    anchors.bottom: parent.bottom
+    anchors.leftMargin: Style.space(1)
+    anchors.bottomMargin: Style.space(1)
     textFormat: Text.PlainText
     text: root.excludedCount > 99 ? "99+" : Commons.I18n.formatNumber(root.excludedCount)
     color: root.bar ? root.bar.barForeground : Commons.Color.foreground
     font.family: root.bar ? root.bar.fontFamily : Style.font.family
-    font.pixelSize: Style.font.body
+    font.pixelSize: Math.max(7, Style.font.caption - 2)
     font.weight: Font.DemiBold
     z: 2
   }
