@@ -4,7 +4,7 @@ import qs.Ui
 import qs.Commons as Commons
 
 // Menu-bar entry for ipRotate: a globe that opens the ipRotate card on click.
-// Shows the excluded-app count in front of the icon while WARP is connected.
+// Shows the excluded-app count over the icon while WARP is connected.
 BarWidget {
   id: root
   moduleName: "omarchy-rotate"
@@ -72,11 +72,8 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     centerFigures: false
-    text: {
-      if (root.statusLoaded && root.connected && root.excludedCount > 0)
-        return Commons.I18n.formatNumber(root.excludedCount) + " " + root.barGlyph
-      return root.barGlyph
-    }
+    text: root.barGlyph
+    opacity: root.statusLoaded && root.connected && root.excludedCount > 0 ? 0.35 : 1
     active: root.statusLoaded && !root.connected
     tooltipText: {
       if (!backend.ready || !root.statusLoaded)
@@ -98,6 +95,19 @@ BarWidget {
     onPressed: function(mouseButton) {
       root.togglePopup()
     }
+  }
+
+  Text {
+    id: countOverlay
+    visible: root.statusLoaded && root.connected && root.excludedCount > 0
+    anchors.centerIn: parent
+    textFormat: Text.PlainText
+    text: root.excludedCount > 99 ? "99+" : Commons.I18n.formatNumber(root.excludedCount)
+    color: root.bar ? root.bar.barForeground : Commons.Color.foreground
+    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+    font.pixelSize: Style.font.body
+    font.weight: Font.DemiBold
+    z: 2
   }
 
   KeyboardPanel {

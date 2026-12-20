@@ -49,7 +49,7 @@ Volver a ejecutar `./install.sh` actualiza el script y el widget sin tocar tus p
 
 Uso del widget:
 
-- En la barra aparece el icono de planeta de **ipRotate**, con el número de apps excluidas delante del icono (a su izquierda) respetando los márgenes de la barra mientras WARP está conectado. Si WARP no está conectado, el icono cambia a planeta desconectado y se muestra en color urgente.
+- En la barra aparece el icono de planeta de **ipRotate**; cuando hay apps excluidas y WARP está conectado, el número se muestra delante del icono (superpuesto y centrado, con el planeta atenuado detrás) respetando los márgenes de la barra. Si WARP no está conectado, el icono cambia a planeta desconectado y se muestra en color urgente.
 - Al hacer clic se abre el panel **ipRotate**:
   - cabecera en una sola fila: icono, nombre con estado, botón de rotar (solo icono) y botón de apagar (solo icono, visible cuando WARP está encendido), más el estado del bloqueo IPv4 y la dirección de salida actual;
   - el botón de rotar enciende WARP si estaba apagado y rota la IP al momento;
