@@ -335,7 +335,7 @@ Item {
           Text {
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: root.connected || !root.hasStatus ? "󰅟" : "󰅤"
+            text: root.connected || !root.hasStatus ? "󰇧" : "󰇨"
             color: root.connected ? root.accent : root.hasStatus ? root.urgent : root.dim
             font.family: Style.font.family
             font.pixelSize: Style.font.display
