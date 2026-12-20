@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install, update or remove ipRotate for Omarchy and its app-launcher entry.
 #
-#   curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-ipRotate/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | bash
 #   ./install.sh              install/update and add the launcher entry
 #   ./install.sh --uninstall  remove the plugin, entry and icon
 #   ./install.sh --yes        do not ask before uninstalling
@@ -12,7 +12,7 @@
 
 set -euo pipefail
 
-REPO_URL="${IPROTATE_REPO:-https://github.com/ikermiranda98/omarchy-ipRotate.git}"
+REPO_URL="${IPROTATE_REPO:-https://github.com/ikermiranda98/omarchy-iprotate.git}"
 PLUGIN_ID="omarchy-rotate"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"

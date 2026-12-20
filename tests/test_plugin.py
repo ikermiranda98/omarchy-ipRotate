@@ -15,7 +15,7 @@ class ManifestTests(unittest.TestCase):
         self.assertRegex(MANIFEST["version"], r"^\d+\.\d+\.\d+$")
         self.assertEqual(
             MANIFEST["homepage"],
-            "https://github.com/ikermiranda98/omarchy-ipRotate",
+            "https://github.com/ikermiranda98/omarchy-iprotate",
         )
         self.assertIn("bar-widget", MANIFEST["kinds"])
         entry = MANIFEST["entryPoints"]["barWidget"]
@@ -48,7 +48,7 @@ class LayoutTests(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(
             "curl -fsSL https://raw.githubusercontent.com/ikermiranda98/"
-            "omarchy-ipRotate/main/install.sh | bash",
+            "omarchy-iprotate/main/install.sh | bash",
             readme,
         )
 

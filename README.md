@@ -75,13 +75,13 @@ One command installs the plugin as a git checkout, enables the bar widget and
 adds the app-launcher entry:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-ipRotate/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | bash
 ```
 
 Or do the two steps yourself:
 
 ```bash
-omarchy plugin add https://github.com/ikermiranda98/omarchy-ipRotate --enable --yes
+omarchy plugin add https://github.com/ikermiranda98/omarchy-iprotate --enable --yes
 ~/.config/omarchy/plugins/omarchy-rotate/install.sh
 ```
 

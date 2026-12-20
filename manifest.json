@@ -4,7 +4,7 @@
   "name": "ipRotate",
   "version": "3.0.1",
   "author": "ikermiranda98",
-  "homepage": "https://github.com/ikermiranda98/omarchy-ipRotate",
+  "homepage": "https://github.com/ikermiranda98/omarchy-iprotate",
   "description": "Control Cloudflare WARP power and IP rotation, and exclude apps from WARP in hot",
   "kinds": [
     "bar-widget"
