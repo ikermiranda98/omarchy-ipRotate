@@ -8,6 +8,7 @@ BorderSurface {
 
   property string label: ""
   property string leadingIcon: ""
+  property string accessibleName: ""
   property color tone: Commons.Color.foreground
   property bool emphasized: false
   property bool spinning: false
@@ -15,8 +16,9 @@ BorderSurface {
   signal activated()
 
   readonly property bool hot: pointer.containsMouse
+  readonly property bool iconOnly: root.label === ""
 
-  width: row.implicitWidth + Style.space(20)
+  width: root.iconOnly ? Style.space(28) : row.implicitWidth + Style.space(20)
   height: Style.space(28)
   radius: Math.max(0, Style.cornerRadius - Style.space(2))
   color: pointer.pressed ? Util.alpha(tone, 0.2)
@@ -30,7 +32,7 @@ BorderSurface {
   Row {
     id: row
     anchors.centerIn: parent
-    spacing: Style.space(6)
+    spacing: root.label !== "" && root.leadingIcon !== "" ? Style.space(6) : 0
 
     Text {
       visible: root.leadingIcon !== ""
@@ -51,6 +53,7 @@ BorderSurface {
     }
 
     Text {
+      visible: !root.iconOnly
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
       text: root.label
@@ -67,6 +70,8 @@ BorderSurface {
     enabled: root.enabled
     hoverEnabled: true
     cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+    Accessible.name: root.accessibleName !== "" ? root.accessibleName : root.label
+    Accessible.role: Accessible.Button
     onClicked: root.activated()
   }
 }

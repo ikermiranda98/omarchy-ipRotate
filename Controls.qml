@@ -382,8 +382,8 @@ Item {
       spacing: 0
 
       // Top bar: bare Network disclosure on the left, action capsule on the
-      // right. The capsule splits into New IP + Turn off while WARP is on and
-      // collapses to a single Turn on while it is off.
+      // right. The capsule holds New IP plus a single icon-only power toggle
+      // while WARP is on, and just the power toggle while it is off.
       Item {
         width: parent.width
         height: Style.space(36)
@@ -487,28 +487,18 @@ Item {
             }
 
             TopSegment {
-              visible: root.hasStatus && root.powerOn
-              label: strings.t("action.off")
+              visible: root.hasStatus
+              label: ""
               leadingIcon: "󰐥"
-              tone: root.urgent
+              accessibleName: root.powerOn
+                ? strings.t("action.off")
+                : strings.t("action.on")
+              tone: root.powerOn ? root.urgent : root.positive
+              emphasized: !root.powerOn
               enabled: !root.busy && root.scriptAvailable
               onActivated: {
                 if (root.backend)
-                  root.backend.power(false)
-                root.focusSearch()
-              }
-            }
-
-            TopSegment {
-              visible: root.hasStatus && !root.powerOn
-              label: strings.t("action.on")
-              leadingIcon: "󰐥"
-              tone: root.positive
-              emphasized: true
-              enabled: !root.busy && root.scriptAvailable
-              onActivated: {
-                if (root.backend)
-                  root.backend.power(true)
+                  root.backend.power(!root.powerOn)
                 root.focusSearch()
               }
             }

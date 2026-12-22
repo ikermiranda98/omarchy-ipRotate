@@ -47,7 +47,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotat
 Click the planet in the bar or the **ipRotate** launcher entry. From the panel:
 
 - **New IP** gets a new WARP egress IP while WARP is on.
-- **Turn off** stops WARP and removes the IPv4 block; **Turn on** brings WARP back.
+- The power icon toggles WARP off (removing the IPv4 block) and back on.
 - Search to exclude or include apps, browsers and plugins in hot.
 - Open **Network** for the egress address, IPv4 block, last rotation and history.
 
