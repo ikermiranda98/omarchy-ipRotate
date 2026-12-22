@@ -3,7 +3,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | bash
 #   ./install.sh              install/update and add the launcher entry
-#   ./install.sh --uninstall  remove the plugin, entry and icon
+#   ./install.sh --uninstall  remove the plugin, launcher, system integration and overrides
+#   ./install.sh --purge      remove everything, including saved state and history
 #   ./install.sh --yes        do not ask before uninstalling
 #
 # Safe to run again: a git-managed plugin is updated, the .desktop file and
@@ -18,12 +19,14 @@ DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 TARGET="$CONFIG_HOME/omarchy/plugins/$PLUGIN_ID"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-iprotate"
 UNINSTALL=0
+PURGE=0
 ASSUME_YES=0
 FRESH_INSTALL=0
 
 for arg in "$@"; do
   case "$arg" in
     --uninstall|remove) UNINSTALL=1 ;;
+    --purge) UNINSTALL=1; PURGE=1 ;;
     --yes|-y) ASSUME_YES=1 ;;
     --help|-h)
       sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
@@ -72,12 +75,25 @@ refresh_desktop() {
 if (( UNINSTALL )); then
   if (( ! ASSUME_YES )); then
     if [[ -t 0 ]]; then
-      printf 'Remove ipRotate, its launcher entry and its icon? [y/N] '
+      if (( PURGE )); then
+        printf 'Remove ipRotate, its system integration and all saved state/history? [y/N] '
+      else
+        printf 'Remove ipRotate, its system integration and launcher (keep saved state)? [y/N] '
+      fi
       read -r answer || answer=""
       [[ "$answer" =~ ^[Yy]$ ]] || { say "Cancelled."; exit 0; }
     else
       fail "refusing to uninstall without confirmation; pass --yes"
     fi
+  fi
+  HELPER="$TARGET/helper/omarchy-iprotate.sh"
+  if [[ -f "$HELPER" ]]; then
+    say "Removing system files, nftables rules, services and app overrides"
+    if ! bash "$HELPER" --cleanup; then
+      say "warning: the system integration could not be removed completely (sudo needed)"
+    fi
+  else
+    say "warning: $HELPER not found; skipping system integration cleanup"
   fi
   if plugin_listed; then
     say "Removing $PLUGIN_ID"
@@ -88,7 +104,12 @@ if (( UNINSTALL )); then
   fi
   remove_entry
   refresh_desktop
-  say "Removed. Your WARP state and exclusions in ~/.local/state/omarchy-iprotate were kept."
+  if (( PURGE )); then
+    rm -rf "$STATE_DIR"
+    say "Removed completely, including saved state and history."
+  else
+    say "Removed. Saved preferences/history in ~/.local/state/omarchy-iprotate were kept (use --purge to delete them)."
+  fi
   exit 0
 fi
 
@@ -97,8 +118,14 @@ if [[ -e "$TARGET" ]]; then
     fail "$TARGET exists but is not the ipRotate plugin; move it away first."
   if [[ -d "$TARGET/.git" ]]; then
     say "Updating $PLUGIN_ID from $REPO_URL"
-    if ! omarchy plugin update "$PLUGIN_ID" --yes; then
-      say "warning: could not update (local changes?); keeping the installed copy"
+    if update_output="$(omarchy plugin update "$PLUGIN_ID" --yes 2>&1)"; then
+      [[ -n "$update_output" ]] && printf '%s\n' "$update_output"
+    else
+      [[ -n "$update_output" ]] && printf '%s\n' "$update_output" >&2
+      say "warning: could not update $PLUGIN_ID (network unavailable or local changes); keeping the installed copy"
+      if command -v warp-cli >/dev/null 2>&1 && systemctl is-active --quiet warp-svc 2>/dev/null; then
+        say "  If WARP is on, its IPv4 block can prevent reaching GitHub. Turn WARP off in ipRotate and try again."
+      fi
     fi
   else
     say "Replacing legacy non-git install with a git-managed plugin"
@@ -143,3 +170,7 @@ refresh_desktop
 VERSION=$(jq -r '.version // "unknown"' "$TARGET/manifest.json")
 say "Installed ipRotate $VERSION. Look for ipRotate in the app launcher, or run:"
 say "  omarchy-shell $PLUGIN_ID toggle"
+if (( FRESH_INSTALL )) || [[ ! -e /usr/local/lib/omarchy-iprotate/v6-watchdog.sh || ! -e /etc/nftables.d/warpv6.nft ]]; then
+  say "One-time setup (from a terminal, asks for sudo once) before using Rotate IP from the panel:"
+  say "  \"$TARGET/helper/omarchy-iprotate.sh\" --setup"
+fi

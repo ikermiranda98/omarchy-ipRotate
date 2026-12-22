@@ -688,5 +688,121 @@ class HelperValidationTests(unittest.TestCase):
         }])
 
 
+
+class CleanupTests(EngineCase):
+    def setUp(self):
+        super().setUp()
+        self.stub_bin = self.tmp / "bin"
+        self.stub_bin.mkdir()
+        systemctl = self.stub_bin / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        systemctl.chmod(0o755)
+        self.env["PATH"] = f"{self.stub_bin}:{self.env.get('PATH', '')}"
+
+    def test_chrome_restore_removes_generated_override_and_dropin(self):
+        state = self.tmp / "state" / "omarchy-iprotate"
+        backup = state / "desktop-backup"
+        backup.mkdir(parents=True)
+        (backup / "google-chrome.desktop.none").write_text("", encoding="utf-8")
+        user = self.tmp / "data" / "applications" / "google-chrome.desktop"
+        user.parent.mkdir(parents=True)
+        user.write_text(
+            "# Managed by omarchy-iprotate: warp-bypass\n"
+            "[Desktop Entry]\n"
+            "Exec=/usr/local/bin/chrome-warp-bypass %U\n",
+            encoding="utf-8",
+        )
+        dropin = self.tmp / "config" / "systemd" / "user" / (
+            "omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf"
+        )
+        dropin.parent.mkdir(parents=True)
+        dropin.write_text("[Service]\n", encoding="utf-8")
+
+        self.bash("chrome_restore_launcher")
+
+        self.assertFalse(user.exists())
+        self.assertFalse(dropin.exists())
+        self.assertFalse(dropin.parent.exists())
+        self.assertFalse((backup / "google-chrome.desktop.none").exists())
+
+    def test_chrome_restore_brings_back_preexisting_user_override_bytes(self):
+        state = self.tmp / "state" / "omarchy-iprotate"
+        backup = state / "desktop-backup"
+        backup.mkdir(parents=True)
+        original = (
+            b"# my own override\n[Desktop Entry]\n"
+            b"Exec=/usr/bin/google-chrome-stable %U"
+        )
+        (backup / "google-chrome.desktop.orig").write_bytes(original)
+        (backup / "com.google.Chrome.desktop.none").write_text("", encoding="utf-8")
+        user = self.tmp / "data" / "applications" / "google-chrome.desktop"
+        user.parent.mkdir(parents=True)
+        user.write_text("# Managed by omarchy-iprotate: warp-bypass\n", encoding="utf-8")
+        other = self.tmp / "data" / "applications" / "com.google.Chrome.desktop"
+        other.write_text("# Managed by omarchy-iprotate: warp-bypass\n", encoding="utf-8")
+
+        self.bash("chrome_restore_launcher")
+
+        self.assertEqual(user.read_bytes(), original)
+        self.assertFalse(other.exists())
+        self.assertEqual(list(backup.iterdir()), [])
+
+    def test_cleanup_restores_apps_and_removes_plugin_dropins_and_wrappers(self):
+        state = self.tmp / "state" / "omarchy-iprotate"
+        backup = state / "desktop-backup"
+        backup.mkdir(parents=True)
+        original = b"[Desktop Entry]\nName=Foo\nExec=/usr/bin/foo\n"
+        (backup / "foo.desktop.orig").write_bytes(original)
+        (state / "excluded-apps").write_text("foo.desktop\n", encoding="utf-8")
+        app = self.tmp / "data" / "applications" / "foo.desktop"
+        app.parent.mkdir(parents=True)
+        app.write_text("# Managed by omarchy-iprotate: warp-bypass\n", encoding="utf-8")
+        dropin = self.tmp / "config" / "systemd" / "user" / (
+            "foo.service.d/10-iprotate-bypass.conf"
+        )
+        dropin.parent.mkdir(parents=True)
+        dropin.write_text(
+            "# Managed by omarchy-iprotate: plugin bypass\n[Service]\nSlice=chromebypass.slice\n",
+            encoding="utf-8",
+        )
+        wrappers = self.tmp / "data" / "omarchy-iprotate"
+        wrappers.mkdir(parents=True)
+        (wrappers / "warp-bypass-launch").write_text("#!/bin/sh\n", encoding="utf-8")
+        (wrappers / "warp-bypass-browser").write_text("#!/bin/sh\n", encoding="utf-8")
+
+        self.bash("cleanup_user_installation")
+
+        self.assertEqual(app.read_bytes(), original)
+        self.assertFalse(dropin.exists())
+        self.assertFalse(dropin.parent.exists())
+        self.assertFalse(wrappers.exists())
+        self.assertFalse(backup.exists())
+        # Saved preferences are kept for --uninstall; --purge removes them.
+        self.assertTrue((state / "excluded-apps").is_file())
+
+    def test_chrome_desktop_is_ours_detects_old_unmarked_override(self):
+        old = self.tmp / "old.desktop"
+        old.write_text(
+            "[Desktop Entry]\nExec=/usr/local/bin/chrome-warp-bypass %U\n",
+            encoding="utf-8",
+        )
+        other = self.tmp / "other.desktop"
+        other.write_text(
+            "[Desktop Entry]\nExec=/usr/bin/google-chrome-stable %U\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            self.bash(
+                f'if chrome_desktop_is_ours {str(old)!r}; then echo yes; else echo no; fi'
+            ).stdout.strip(),
+            "yes",
+        )
+        self.assertEqual(
+            self.bash(
+                f'if chrome_desktop_is_ours {str(other)!r}; then echo yes; else echo no; fi'
+            ).stdout.strip(),
+            "no",
+        )
+
 if __name__ == "__main__":
     unittest.main()

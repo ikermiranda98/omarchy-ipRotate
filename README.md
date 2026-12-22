@@ -87,10 +87,14 @@ Python helper.
   re-registration against Cloudflare rate limits.
 - **Hot exclusion.** Uses `cgroup v2` plus `nftables`; excluded apps,
   browsers and plugins leave through the normal connection while the rest of
-  the system stays on WARP.
-- **Git-managed plugin.** Repo root is the plugin; `install.sh` installs,
-  updates and uninstalls it as a git-managed Omarchy plugin, and the old
-  standalone script is removed automatically when upgrading.
+  the system stays on WARP. Including Chrome or the last excluded app again
+  restores the original `.desktop` files, removes the prewarm drop-in and
+  removes the user wrappers when no exclusion remains.
+- **Git-managed plugin with clean removal.** Repo root is the plugin;
+  `install.sh` installs, updates and uninstalls it as a git-managed Omarchy
+  plugin. Uninstalling removes the system files, nftables rules, services,
+  sudoers rule, wrappers, overrides and plugin drop-ins; `--purge` also deletes
+  saved state and history.
 
 ## Requirements
 
@@ -120,6 +124,19 @@ omarchy plugin add https://github.com/ikermiranda98/omarchy-iprotate --enable --
 ~/.config/omarchy/plugins/omarchy-iprotate/install.sh
 ```
 
+Then run the one-time preparation from a terminal (it asks for `sudo` once).
+It writes the systemd/nftables files and the limited sudoers rule so the panel
+can rotate IP and toggle exclusions without asking for a password:
+
+```bash
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --setup
+```
+
+On a normal machine the panel's helper runs non-interactively and cannot write
+to `/etc` or install the sudoers rule by itself, so run `--setup` before using
+**Rotate IP** or toggling apps from the panel. If you skip it, the first
+rotation from a terminal installs the rule automatically.
+
 There is no separate daemon or autostart entry: the widget is part of the
 shell, so it starts with the desktop session. The **ipRotate** entry in the app
 launcher is just a shortcut to the popup. Click the planet icon, the launcher
@@ -129,19 +146,34 @@ entry, or run `omarchy-shell omarchy-iprotate toggle`.
 
 ```bash
 ~/.config/omarchy/plugins/omarchy-iprotate/install.sh              # update
-~/.config/omarchy/plugins/omarchy-iprotate/install.sh --uninstall  # remove
+~/.config/omarchy/plugins/omarchy-iprotate/install.sh --uninstall  # remove, keep preferences
+~/.config/omarchy/plugins/omarchy-iprotate/install.sh --purge      # remove everything
 ```
 
-`--uninstall` removes the plugin, its launcher entry and icon, but keeps your
-WARP state and exclusions in `~/.local/state/omarchy-iprotate/`. It asks first;
-add `--yes` for a script. The equivalent manual commands are:
+Both removal modes ask first; add `--yes` for a script. Before removing the
+plugin they run its cleanup: disconnect/stop WARP, remove the IPv4 block,
+nftables tables and services, restore the original Chrome/app `.desktop`
+files, remove the prewarm and plugin drop-ins, user wrappers, `/etc` and
+`/usr/local` files and `/etc/sudoers.d/omarchy-iprotate`.
+
+`--uninstall` keeps your preferences and history in
+`~/.local/state/omarchy-iprotate/` (so a reinstall keeps exclusions). `--purge`
+also deletes that directory. Cleanup needs `sudo`; with `--yes` in a
+non-interactive script, make sure `sudo` is already cached or passwordless, or
+the system files cannot be removed.
+
+The equivalent manual steps for the plugin-specific part are:
 
 ```bash
-omarchy plugin update omarchy-iprotate --yes
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --cleanup
 omarchy plugin remove omarchy-iprotate --yes
 rm -f ~/.local/share/applications/omarchy-iprotate.desktop \
       ~/.local/share/icons/hicolor/scalable/apps/omarchy-iprotate.svg
 ```
+
+If updating fails while WARP is connected, the IPv4 block is probably stopping
+access to GitHub. Turn WARP off from the panel (or run the engine with `--off`)
+and update again.
 
 ### From a script or a hotkey
 
@@ -161,6 +193,8 @@ directly for diagnostics or recovery:
 ```bash
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --status --json --fast
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --list-apps --json
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --setup
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --cleanup
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --exclude-app <app.desktop>
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --include-app <app.desktop>
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --toggle-app <app.desktop>
@@ -210,7 +244,10 @@ OMARCHY_LANGUAGE_FILE=/path/language  # override the language file for app names
 | `~/.config/systemd/user/omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf` | User drop-in for Chrome bypass. |
 | `~/.config/systemd/user/<plugin-unit>.d/10-iprotate-bypass.conf` | Drop-in that puts an excluded plugin's user service in `chromebypass.slice` (for Omdrop: `airdrop-receiver.service.d/10-iprotate-bypass.conf`). |
 
-System files applied on demand by the engine:
+`--uninstall` removes the runtime/system integration and overrides while
+keeping the state directory; `--purge` removes the state directory too.
+
+System files prepared by `--setup` and removed by `--cleanup`/uninstall:
 
 - `/etc/nftables.d/warpv6.nft`, `/etc/nftables.d/chromebypass.nft`
 - `/etc/systemd/system/warpv6.service`, `warpv6-watchdog.service`
@@ -342,9 +379,14 @@ desktop-entry validation on every push to `main` and on pull requests.
   `~/.config/systemd/user/airdrop-receiver.service.d/10-iprotate-bypass.conf`
   (or the plugin's own unit drop-in), and inspect
   `systemctl --user show airdrop-receiver.service -p Slice -p DropInPaths`.
-- **Rotation asks for a password:** run the engine once in a terminal with
-  `--install-sudoers`; the panel's helper runs non-interactively and cannot
-  install the limited sudoers rule from the popup.
+- **Rotation asks for a password / first rotation from the panel does
+  nothing:** run the engine once in a terminal with `--setup` (prepares the
+  system files and the limited sudoers rule; `--install-sudoers` alone only
+  handles the rule). The panel's helper runs non-interactively and cannot write
+  to `/etc` or install the rule from the popup.
+- **Update fails connecting to GitHub:** if WARP is on, its IPv4 block can
+  prevent reaching GitHub. Turn WARP off from the panel and retry;
+  `install.sh` keeps the installed copy when the fetch fails.
 - **QML errors:** check
   `journalctl --user -u omarchy-shell` or the shell log for `omarchy-iprotate`.
 - **State looks stuck:** status and history are under

@@ -17,6 +17,10 @@
 #                                  IPv4 (sin rotar)
 #   omarchy-iprotate.sh --off        apaga WARP y retira el bloqueo IPv4 (la
 #                                  preferencia de exclusiones se conserva)
+#   omarchy-iprotate.sh --setup      prepara desde terminal los archivos del
+#                                  sistema y la regla sudoers (pide sudo una vez)
+#   omarchy-iprotate.sh --cleanup    retira la integración del sistema y los
+#                                  lanzadores; lo usa install.sh --uninstall
 #   omarchy-iprotate.sh --v4         no bloquea IPv4 (si el v6 no te funciona)
 #   omarchy-iprotate.sh --status --json   estado legible por la app (--fast evita
 #                                  sondear la red para refrescos locales)
@@ -84,11 +88,12 @@ POST_ROTATE_CMD="${POST_ROTATE_CMD:-}"
 WARP_IF="${WARP_IF:-}"
 REG_FILE="${WARP_REG_FILE:-/var/lib/cloudflare-warp/reg.json}"
 NFT_TABLE="warpv4block"
+LIB_DIR="${WARP_LIB_DIR:-/usr/local/lib/omarchy-iprotate}"
 NFT_FILE="${WARP_NFT_FILE:-/etc/nftables.d/warpv6.nft}"
 UNIT_DIR="${WARP_UNIT_DIR:-/etc/systemd/system}"
 NFT_UNIT="warpv6.service"
 WATCHDOG_UNIT="warpv6-watchdog.service"
-WATCHDOG_BIN="${WARP_WATCHDOG_BIN:-/usr/local/lib/omarchy-iprotate/v6-watchdog.sh}"
+WATCHDOG_BIN="${WARP_WATCHDOG_BIN:-$LIB_DIR/v6-watchdog.sh}"
 DOWN_FLAG="${WARP_DOWN_FLAG:-/run/warpv6-down}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-iprotate"
 HISTORY="$STATE_DIR/history.log"
@@ -115,7 +120,7 @@ CHROME_NFT_TABLE="chrome_bypass"
 CHROME_NFT_FILE="${WARP_CHROME_NFT_FILE:-/etc/nftables.d/chromebypass.nft}"
 CHROME_BYPASS_UNIT="chromebypass.service"
 CHROME_WATCH_UNIT="chromebypass-watch.service"
-CHROME_WATCH_BIN="${WARP_CHROME_WATCH_BIN:-/usr/local/lib/omarchy-iprotate/chromebypass-watch.sh}"
+CHROME_WATCH_BIN="${WARP_CHROME_WATCH_BIN:-$LIB_DIR/chromebypass-watch.sh}"
 CHROME_WRAPPER="${WARP_CHROME_WRAPPER:-/usr/local/bin/chrome-warp-bypass}"
 CHROME_REAL="${WARP_CHROME_REAL:-/usr/bin/google-chrome-stable}"
 CHROME_MARK="0x100cf"
@@ -274,6 +279,8 @@ while (($#)); do
         --fast) FAST=1 ;;
         --on) MODE="on" ;;
         --off) MODE="off" ;;
+        --setup) MODE="setup" ;;
+        --cleanup) MODE="cleanup" ;;
         --exclude-chrome | --chrome-out) MODE="chrome-on" ;;
         --include-chrome | --chrome-in) MODE="chrome-off" ;;
         --exclude-app)
@@ -393,7 +400,7 @@ want_terminal_reexec() {
     [[ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && return 1
     [[ "${WARP_ROTATE_NO_TTY:-0}" == "1" ]] && return 1
     case "$MODE" in
-        status | list-apps | chrome-on | chrome-off | app-on | app-off | app-toggle | plugin-on | plugin-off | plugin-toggle | on | off) return 1 ;;
+        status | list-apps | chrome-on | chrome-off | app-on | app-off | app-toggle | plugin-on | plugin-off | plugin-toggle | on | off | setup | cleanup) return 1 ;;
     esac
     [[ "$QUIET" == "1" ]] && return 1
     return 0
@@ -839,6 +846,7 @@ DROPIN
 }
 
 chrome_desktop_content() {
+    printf '%s\n' "$APPS_DESKTOP_MARK"
     awk -v wrapper="$CHROME_WRAPPER" '
         {
             line = $0
@@ -886,9 +894,72 @@ write_user_raw() {
 
 USER_FILE_CHANGED=0
 PUT_CHANGED=0
+CHROME_POLICY_CHANGED=0
+chrome_desktop_is_ours() {
+    local file="$1" first=""
+    [[ -f "$file" ]] || return 1
+    IFS= read -r first <"$file" || true
+    [[ "$first" == "$APPS_DESKTOP_MARK" ]] && return 0
+    # Instalaciones antiguas no llevaban la marca, pero sí el wrapper en Exec=.
+    grep -Fq "Exec=$CHROME_WRAPPER" "$file" 2>/dev/null
+}
+
+ensure_chrome_wrapper() {
+    [[ -x "$CHROME_REAL" ]] || return 0
+    if ! same_content "$CHROME_WRAPPER" "$(chrome_wrapper_content)"; then
+        if ! put_file "$CHROME_WRAPPER" 755 "$(chrome_wrapper_content)"; then
+            say "aviso: no pude instalar el lanzador $CHROME_WRAPPER"
+            return 1
+        fi
+    fi
+    return 0
+}
+
+ensure_chrome_policy_files() {
+    CHROME_POLICY_CHANGED=0
+    chrome_policy_files_ok && return 0
+    CHROME_POLICY_CHANGED=1
+    local old="$PUT_CHANGED"
+    PUT_CHANGED=0
+    if ! put_file "$CHROME_NFT_FILE" 644 "$(chrome_nft_content)"; then
+        say "aviso: no pude escribir $CHROME_NFT_FILE"
+        PUT_CHANGED="$old"
+        return 1
+    fi
+    if ! put_file "$UNIT_DIR/$CHROME_BYPASS_UNIT" 644 "$(chrome_nft_unit_content)"; then
+        say "aviso: no pude instalar $CHROME_BYPASS_UNIT"
+        PUT_CHANGED="$old"
+        return 1
+    fi
+    if ! put_file "$CHROME_WATCH_BIN" 755 "$(chrome_watch_content)"; then
+        say "aviso: no pude instalar $CHROME_WATCH_BIN"
+        PUT_CHANGED="$old"
+        return 1
+    fi
+    if ! put_file "$UNIT_DIR/$CHROME_WATCH_UNIT" 644 "$(chrome_watch_unit_content)"; then
+        say "aviso: no pude instalar $CHROME_WATCH_UNIT"
+        PUT_CHANGED="$old"
+        return 1
+    fi
+    if ((PUT_CHANGED)); then
+        sudo_run systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    PUT_CHANGED="$old"
+    return 0
+}
+
+prepare_chrome_system_files() {
+    [[ -x "$CHROME_REAL" ]] || return 0
+    local rc=0
+    ensure_chrome_wrapper || rc=1
+    ensure_chrome_policy_files || rc=1
+    return "$rc"
+}
+
 ensure_chrome_launcher() {
     [[ -x "$CHROME_REAL" ]] || return 0
     local ok=0 old_ufc="$USER_FILE_CHANGED" src name dst content dropin data_dir
+    local backup_orig backup_none
     local -a search_dirs=()
     local -a data_dirs=()
     IFS=':' read -ra data_dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
@@ -896,12 +967,8 @@ ensure_chrome_launcher() {
         [[ -n "$data_dir" ]] && search_dirs+=("$data_dir/applications")
     done
     USER_FILE_CHANGED=0
-    if ! same_content "$CHROME_WRAPPER" "$(chrome_wrapper_content)"; then
-        if ! put_file "$CHROME_WRAPPER" 755 "$(chrome_wrapper_content)"; then
-            say "aviso: no pude instalar el lanzador $CHROME_WRAPPER"
-            ok=1
-        fi
-    fi
+    ensure_chrome_wrapper || ok=1
+    mkdir -p "$APPS_BACKUP_DIR" || ok=1
     for name in google-chrome.desktop com.google.Chrome.desktop; do
         src=""
         for data_dir in "${search_dirs[@]}"; do
@@ -909,6 +976,15 @@ ensure_chrome_launcher() {
         done
         [[ -n "$src" ]] || continue
         dst="$CHROME_DESKTOP_DIR/$name"
+        backup_orig="$APPS_BACKUP_DIR/$name.orig"
+        backup_none="$APPS_BACKUP_DIR/$name.none"
+        if [[ ! -f "$backup_orig" && ! -f "$backup_none" ]]; then
+            if [[ -f "$dst" ]] && ! chrome_desktop_is_ours "$dst"; then
+                cp -p "$dst" "$backup_orig" || { say "aviso: no pude guardar $dst"; ok=1; continue; }
+            else
+                : >"$backup_none" || { ok=1; continue; }
+            fi
+        fi
         if ! content="$(chrome_desktop_content "$src")"; then
             say "aviso: no pude leer $src"
             ok=1
@@ -923,6 +999,40 @@ ensure_chrome_launcher() {
     fi
     USER_FILE_CHANGED="$old_ufc"
     return "$ok"
+}
+
+restore_chrome_desktop_override() {
+    local name="$1"
+    local user="$CHROME_DESKTOP_DIR/$name"
+    local backup_orig="$APPS_BACKUP_DIR/$name.orig" backup_none="$APPS_BACKUP_DIR/$name.none"
+    if [[ -f "$backup_orig" ]]; then
+        write_user_raw "$user" "$backup_orig" 644 || return 1
+    elif [[ -f "$backup_none" ]]; then
+        if [[ -e "$user" ]]; then rm -f "$user"; USER_FILE_CHANGED=1; fi
+    elif chrome_desktop_is_ours "$user"; then
+        rm -f "$user"; USER_FILE_CHANGED=1
+    fi
+    rm -f "$backup_orig" "$backup_none"
+    return 0
+}
+
+chrome_restore_launcher() {
+    local old_ufc="$USER_FILE_CHANGED" rc=0 name dropin_dir
+    USER_FILE_CHANGED=0
+    for name in google-chrome.desktop com.google.Chrome.desktop; do
+        restore_chrome_desktop_override "$name" || rc=1
+    done
+    if [[ -e "$CHROME_PREWARM_DROPIN" ]]; then
+        rm -f "$CHROME_PREWARM_DROPIN" || rc=1
+        USER_FILE_CHANGED=1
+    fi
+    dropin_dir="$(dirname "$CHROME_PREWARM_DROPIN")"
+    rmdir "$dropin_dir" 2>/dev/null || true
+    if ((USER_FILE_CHANGED)); then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
+    USER_FILE_CHANGED="$old_ufc"
+    return "$rc"
 }
 
 chrome_policy_files_ok() {
@@ -965,40 +1075,6 @@ ensure_v4block_chrome_accept() {
                 return 1
             }
         fi
-    fi
-    PUT_CHANGED="$old"
-    return 0
-}
-
-CHROME_POLICY_CHANGED=0
-ensure_chrome_policy_files() {
-    CHROME_POLICY_CHANGED=0
-    chrome_policy_files_ok && return 0
-    CHROME_POLICY_CHANGED=1
-    local old="$PUT_CHANGED"
-    PUT_CHANGED=0
-    if ! put_file "$CHROME_NFT_FILE" 644 "$(chrome_nft_content)"; then
-        say "aviso: no pude escribir $CHROME_NFT_FILE"
-        PUT_CHANGED="$old"
-        return 1
-    fi
-    if ! put_file "$UNIT_DIR/$CHROME_BYPASS_UNIT" 644 "$(chrome_nft_unit_content)"; then
-        say "aviso: no pude instalar $CHROME_BYPASS_UNIT"
-        PUT_CHANGED="$old"
-        return 1
-    fi
-    if ! put_file "$CHROME_WATCH_BIN" 755 "$(chrome_watch_content)"; then
-        say "aviso: no pude instalar $CHROME_WATCH_BIN"
-        PUT_CHANGED="$old"
-        return 1
-    fi
-    if ! put_file "$UNIT_DIR/$CHROME_WATCH_UNIT" 644 "$(chrome_watch_unit_content)"; then
-        say "aviso: no pude instalar $CHROME_WATCH_UNIT"
-        PUT_CHANGED="$old"
-        return 1
-    fi
-    if ((PUT_CHANGED)); then
-        sudo_run systemctl daemon-reload >/dev/null 2>&1 || true
     fi
     PUT_CHANGED="$old"
     return 0
@@ -1316,6 +1392,12 @@ ensure_app_wrapper() {
 }
 
 # ------------------------------------------------ maestro de la exclusión
+
+remove_bypass_wrappers() {
+    rm -f "$APPS_WRAPPER" "$APPS_BROWSER_WRAPPER" 2>/dev/null || true
+    rmdir "$(dirname "$APPS_WRAPPER")" 2>/dev/null || true
+    return 0
+}
 
 BYPASS_MASTER_APPLIED=0
 BYPASS_MASTER_STOPPED=0
@@ -2090,7 +2172,7 @@ plugin_exclude() {
                 systemctl --user daemon-reload >/dev/null 2>&1 || true
                 plugin_restart_units
             fi
-            if ! bypass_desired_on; then bypass_master_off || true; fi
+            if ! bypass_desired_on; then bypass_master_off || true; remove_bypass_wrappers; fi
         fi
         return 1
     fi
@@ -2125,6 +2207,7 @@ plugin_include() {
         if ! bypass_master_off; then
             return 1
         fi
+        remove_bypass_wrappers
     else
         bypass_master_on || return 1
     fi
@@ -2572,6 +2655,7 @@ app_include() {
     fi
     if ! bypass_desired_on; then
         bypass_master_off || return 1
+        remove_bypass_wrappers
     else
         bypass_master_on || return 1
     fi
@@ -2666,10 +2750,12 @@ chrome_bypass_off() {
         chrome_state_save off
         log_event "chrome-bypass" "off"
     fi
+    chrome_restore_launcher || say "aviso: no pude restaurar el lanzador original de Chrome"
     if bypass_desired_on; then
         bypass_master_on || return 1
     else
         bypass_master_off || return 1
+        remove_bypass_wrappers
     fi
     if ((was_in_slice)) || ((APP_RESTORED)); then
         restart_chrome_network chrome-stable
@@ -3342,6 +3428,77 @@ list_apps_mode() {
     exit 0
 }
 
+# ------------------------------------------------------------ limpieza total
+
+cleanup_plugin_dropins() {
+    local file dir
+    [[ -d "$PLUGIN_UNIT_DIR" ]] || return 0
+    while IFS= read -r -d '' file; do
+        grep -Fq -- "$PLUGIN_DROPIN_MARK" "$file" 2>/dev/null || continue
+        rm -f "$file" 2>/dev/null || true
+        dir="${file%/*}"
+        rmdir "$dir" 2>/dev/null || true
+    done < <(find "$PLUGIN_UNIT_DIR" -mindepth 2 -maxdepth 2 -type f -name "$PLUGIN_DROPIN_NAME" -print0 2>/dev/null)
+    return 0
+}
+
+cleanup_user_installation() {
+    local id file
+    chrome_restore_launcher || true
+    if [[ -r "$APPS_STATE_FILE" ]]; then
+        while IFS= read -r id || [[ -n "$id" ]]; do
+            id="${id//$'\r'/}"
+            [[ -n "$id" ]] || continue
+            app_id_is_chrome "$id" && continue
+            app_restore_desktop_original "$id" 2>/dev/null || true
+        done < "$APPS_STATE_FILE"
+    fi
+    if [[ -d "$APPS_DESKTOP_DIR" ]]; then
+        for file in "$APPS_DESKTOP_DIR"/*.desktop; do
+            [[ -f "$file" ]] || continue
+            id="${file##*/}"
+            app_id_is_chrome "$id" && continue
+            app_is_our_override "$file" || continue
+            app_restore_desktop_original "$id" 2>/dev/null || true
+        done
+    fi
+    cleanup_plugin_dropins
+    rm -f "$APPS_WRAPPER" "$APPS_BROWSER_WRAPPER" 2>/dev/null || true
+    rmdir "$(dirname "$APPS_WRAPPER")" 2>/dev/null || true
+    rmdir "$APPS_BACKUP_DIR" 2>/dev/null || true
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    return 0
+}
+
+cleanup_installation() {
+    detect_iface
+    local rc=0
+    if command -v warp-cli >/dev/null 2>&1 && systemctl is-active --quiet warp-svc 2>/dev/null; then
+        w disconnect >/dev/null 2>&1 || true
+    fi
+    remove_policy || rc=1
+    sudo_run systemctl disable --now "$NFT_UNIT" >/dev/null 2>&1 || true
+    sudo_run systemctl disable --now "$WATCHDOG_UNIT" >/dev/null 2>&1 || true
+    bypass_master_off >/dev/null 2>&1 || true
+    sudo_run systemctl disable --now "$CHROME_WATCH_UNIT" >/dev/null 2>&1 || true
+    sudo_run rm -f "$NFT_FILE" "$UNIT_DIR/$NFT_UNIT" "$UNIT_DIR/$WATCHDOG_UNIT" "$WATCHDOG_BIN" \
+        "$CHROME_NFT_FILE" "$UNIT_DIR/$CHROME_BYPASS_UNIT" "$UNIT_DIR/$CHROME_WATCH_UNIT" "$CHROME_WATCH_BIN" "$CHROME_WRAPPER" \
+        "$UNIT_DIR/multi-user.target.wants/$NFT_UNIT" "$UNIT_DIR/multi-user.target.wants/$WATCHDOG_UNIT" \
+        "$UNIT_DIR/multi-user.target.wants/$CHROME_BYPASS_UNIT" "$UNIT_DIR/multi-user.target.wants/$CHROME_WATCH_UNIT" \
+        "$DOWN_FLAG" || rc=1
+    sudo_run rm -rf "$LIB_DIR" || rc=1
+    sudo_run rm -f "$SUDOERS_FILE" || rc=1
+    sudo_run systemctl daemon-reload >/dev/null 2>&1 || rc=1
+    sudo_run systemctl stop warp-svc >/dev/null 2>&1 || rc=1
+    cleanup_user_installation || rc=1
+    rm -f "$RULE_SUM_FILE" "$RULE_OFF_FILE" "$MARKER" 2>/dev/null || true
+    rm -f "$LOCKFILE" 2>/dev/null || true
+    if ((rc != 0)); then
+        say "aviso: no pude retirar todos los archivos del sistema (¿sudo?)"
+    fi
+    return 0
+}
+
 # ------------------------------------------------------------------ modos
 
 need_arch
@@ -3477,6 +3634,37 @@ if [[ "$MODE" == "remove-sudoers" ]]; then
     exit 0
 fi
 
+if [[ "$MODE" == "setup" ]]; then
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    check_rule
+    sudo_prime
+    say "preparando archivos del sistema..."
+    setup_rc=0
+    PUT_CHANGED=0
+    put_file "$NFT_FILE" 644 "$(nft_content)" || setup_rc=1
+    put_file "$UNIT_DIR/$NFT_UNIT" 644 "$(nft_unit_content)" || setup_rc=1
+    put_file "$WATCHDOG_BIN" 755 "$(watchdog_content)" || setup_rc=1
+    put_file "$UNIT_DIR/$WATCHDOG_UNIT" 644 "$(watchdog_unit_content)" || setup_rc=1
+    prepare_chrome_system_files || setup_rc=1
+    ((PUT_CHANGED)) && { sudo_run systemctl daemon-reload >/dev/null 2>&1 || true; }
+    ((setup_rc == 0)) || die "no pude preparar los archivos del sistema (¿sudo?)"
+    if rule_works; then
+        rule_sum >"$RULE_SUM_FILE" 2>/dev/null || true
+        rm -f "$RULE_OFF_FILE" 2>/dev/null || true
+        say "regla sudo ya instalada"
+    else
+        install_sudoers
+    fi
+    say "listo: archivos del sistema preparados; el panel ya puede rotar y excluir apps"
+    exit 0
+fi
+
+if [[ "$MODE" == "cleanup" ]]; then
+    cleanup_installation
+    say "listo: integración del sistema y lanzadores retirados"
+    exit 0
+fi
+
 if [[ "$MODE" == "chrome-on" || "$MODE" == "chrome-off" ]]; then
     if [[ "$MODE" == "chrome-on" ]]; then CHROME_WANT="on"; else CHROME_WANT="off"; fi
     check_rule
@@ -3559,6 +3747,7 @@ fi
 
 if [[ "$MODE" == "on" ]]; then
     command -v warp-cli >/dev/null 2>&1 || die "WARP no está instalado"
+    check_rule
     sudo_prime
     say "encendiendo WARP..."
     ensure_service
@@ -3575,7 +3764,9 @@ if [[ "$MODE" == "on" ]]; then
             remove_policy
         fi
     fi
+    prepare_chrome_system_files || say "aviso: no pude preparar los archivos de exclusión de Chrome"
     log_event "on" ""
+    finish_rule
     say "listo: WARP encendido"
     exit 0
 fi
@@ -3638,6 +3829,7 @@ if [[ "$FORCE_V6" == "1" ]]; then
 else
     remove_policy
 fi
+prepare_chrome_system_files || say "aviso: no pude preparar los archivos de exclusión de Chrome"
 
 if rotate; then
     now="$(date +%s)"
