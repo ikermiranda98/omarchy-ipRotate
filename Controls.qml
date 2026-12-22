@@ -13,7 +13,7 @@ Item {
   property var backend: null
   property string filterText: ""
   property bool historyExpanded: false
-  property bool networkExpanded: false
+  property bool networkExpanded: true
   property bool copiedEgress: false
   property int selectedIndex: 0
   property string selectedId: ""
@@ -101,6 +101,8 @@ Item {
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
   readonly property color positive: "#9ece6a"
+  readonly property color secondary: Qt.rgba(fg.r, fg.g, fg.b, 0.7)
+  readonly property color muted: Qt.rgba(fg.r, fg.g, fg.b, 0.42)
   readonly property color dim: Qt.rgba(fg.r, fg.g, fg.b, 0.58)
   readonly property color faint: Qt.rgba(fg.r, fg.g, fg.b, 0.28)
 
@@ -116,6 +118,12 @@ Item {
 
   readonly property string egressValue: root.egressV6 !== "" ? root.egressV6
     : root.egressV4 !== "" ? root.egressV4 : strings.t("egress.none")
+
+  readonly property string egressLabel: root.egressV6 !== ""
+    ? strings.t("egress.currentIpv6")
+    : root.egressV4 !== ""
+      ? strings.t("egress.currentIpv4")
+      : strings.t("egress.current")
 
   readonly property string lastRotationText: {
     var epoch = Number(root.status.last_rotate || 0)
@@ -142,7 +150,7 @@ Item {
     root.selectedIndex = 0
     root.selectedId = ""
     root.historyExpanded = false
-    root.networkExpanded = false
+    root.networkExpanded = true
     root.copiedEgress = false
     filterInput.text = ""
   }
@@ -379,35 +387,40 @@ Item {
       id: contentColumn
       x: Style.space(6)
       width: flick.width - Style.space(12)
-      spacing: 0
+      spacing: Style.space(12)
 
-      // Top bar: bare Network disclosure on the left, action capsule on the
-      // right. The capsule holds New IP plus a single icon-only power toggle
-      // while WARP is on, and just the power toggle while it is off.
+      // Top bar: Network disclosure on the left and independent action
+      // buttons on the right. New IP appears while WARP is on; the power
+      // control is a single icon-only toggle whose tone follows the state.
       Item {
         width: parent.width
-        height: Style.space(36)
+        height: Style.space(32)
 
-        Item {
+        BorderSurface {
           id: networkToggle
           anchors.left: parent.left
-          anchors.leftMargin: -Style.space(4)
+          anchors.leftMargin: -Style.space(8)
           anchors.verticalCenter: parent.verticalCenter
-          width: networkRow.implicitWidth + Style.space(8)
-          height: Style.space(30)
+          width: networkRow.implicitWidth + Style.space(16)
+          height: Style.space(32)
+          radius: Style.cornerRadius
+          color: networkMouse.pressed
+            ? Util.alpha(root.fg, 0.1)
+            : networkMouse.containsMouse
+              ? Util.alpha(root.fg, 0.055)
+              : "transparent"
+          borderSpec: Border.flat(
+            networkMouse.containsMouse || networkMouse.pressed
+              ? Util.alpha(root.fg, 0.14)
+              : "transparent",
+            networkMouse.containsMouse || networkMouse.pressed ? 1 : 0)
 
-          Rectangle {
-            anchors.fill: parent
-            radius: Style.cornerRadius
-            color: Util.alpha(root.fg,
-              networkMouse.pressed ? 0.12 : networkMouse.containsMouse ? 0.06 : 0)
-            Behavior on color { ColorAnimation { duration: Style.duration(120) } }
-          }
+          Behavior on color { ColorAnimation { duration: Style.duration(120) } }
 
           Row {
             id: networkRow
             anchors.centerIn: parent
-            spacing: Style.space(6)
+            spacing: Style.space(7)
 
             Text {
               anchors.verticalCenter: parent.verticalCenter
@@ -415,7 +428,7 @@ Item {
               text: strings.t("network.title")
               color: root.fg
               font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: Style.font.title
               font.weight: Font.Medium
             }
 
@@ -423,7 +436,7 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: root.networkExpanded ? "▴" : "▾"
-              color: Util.alpha(root.fg, 0.66)
+              color: root.secondary
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
             }
@@ -438,69 +451,39 @@ Item {
           }
         }
 
-        BorderSurface {
-          id: actionCapsule
+        Row {
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          height: Style.space(32)
-          width: capsuleRow.implicitWidth + Style.space(4)
-          radius: Style.cornerRadius
-          color: root.hasStatus && !root.powerOn
-            ? Util.alpha(root.positive, 0.07)
-            : Util.alpha(root.fg, 0.04)
-          borderSpec: Border.flat(root.hasStatus && !root.powerOn
-            ? Util.alpha(root.positive, 0.5)
-            : Util.alpha(root.fg, 0.16), 1)
+          spacing: Style.space(8)
 
-          Behavior on color { ColorAnimation { duration: Style.duration(140) } }
-
-          Row {
-            id: capsuleRow
-            anchors.centerIn: parent
-            spacing: 0
-
-            TopSegment {
-              visible: !root.hasStatus || root.powerOn
-              label: strings.t("action.rotate")
-              leadingIcon: "󰁪"
-              tone: root.accent
-              enabled: !root.busy && root.scriptAvailable
-              spinning: root.busy && root.backend && root.backend.busyAction === "rotate"
-              onActivated: {
-                if (root.backend)
-                  root.backend.rotate()
-                root.focusSearch()
-              }
+          TopSegment {
+            visible: !root.hasStatus || root.powerOn
+            label: strings.t("action.rotate")
+            leadingIcon: "󰁪"
+            tone: root.accent
+            enabled: !root.busy && root.scriptAvailable
+            spinning: root.busy && root.backend && root.backend.busyAction === "rotate"
+            onActivated: {
+              if (root.backend)
+                root.backend.rotate()
+              root.focusSearch()
             }
+          }
 
-            Item {
-              visible: root.hasStatus && root.powerOn
-              width: Style.space(1)
-              height: Style.space(28)
-
-              Rectangle {
-                anchors.centerIn: parent
-                width: Style.space(1)
-                height: Style.space(16)
-                color: Util.alpha(root.fg, 0.15)
-              }
-            }
-
-            TopSegment {
-              visible: root.hasStatus
-              label: ""
-              leadingIcon: "󰐥"
-              accessibleName: root.powerOn
-                ? strings.t("action.off")
-                : strings.t("action.on")
-              tone: root.powerOn ? root.urgent : root.positive
-              emphasized: !root.powerOn
-              enabled: !root.busy && root.scriptAvailable
-              onActivated: {
-                if (root.backend)
-                  root.backend.power(!root.powerOn)
-                root.focusSearch()
-              }
+          TopSegment {
+            visible: root.hasStatus
+            label: ""
+            leadingIcon: "󰐥"
+            accessibleName: root.powerOn
+              ? strings.t("action.off")
+              : strings.t("action.on")
+            tone: root.powerOn ? root.urgent : root.positive
+            emphasized: !root.powerOn
+            enabled: !root.busy && root.scriptAvailable
+            onActivated: {
+              if (root.backend)
+                root.backend.power(!root.powerOn)
+              root.focusSearch()
             }
           }
         }
@@ -508,59 +491,73 @@ Item {
 
       // Network body: egress address, IPv4 block, last rotation and history.
       BorderSurface {
+        id: networkCard
         visible: root.networkExpanded
         width: parent.width
-        height: visible
-          ? networkColumn.implicitHeight + Style.space(8)
-          : 0
+        height: visible ? networkColumn.implicitHeight : 0
         radius: Style.cornerRadius
-        color: Util.alpha(root.fg, 0.022)
-        borderSpec: Border.none()
+        color: Util.alpha(root.fg, 0.035)
+        borderSpec: Border.flat(Util.alpha(root.fg, 0.12), 1)
+        clip: true
 
         Column {
           id: networkColumn
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
-          anchors.topMargin: Style.space(4)
-          spacing: Style.space(4)
+          width: parent.width
+          spacing: 0
 
-          BorderSurface {
+          // Current egress address with copy shortcut.
+          Item {
             width: parent.width
-            height: Style.space(36)
-            radius: Style.cornerRadius
-            color: Util.alpha(root.fg, 0.035)
-            borderSpec: Border.none()
+            height: Math.max(ipMeta.implicitHeight, Style.space(28)) + Style.space(24)
 
-            Text {
+            Column {
+              id: ipMeta
               anchors.left: parent.left
               anchors.right: copyButton.left
+              anchors.leftMargin: Style.space(12)
+              anchors.rightMargin: Style.space(8)
               anchors.verticalCenter: parent.verticalCenter
-              anchors.leftMargin: Style.space(8)
-              anchors.rightMargin: Style.space(6)
-              textFormat: Text.PlainText
-              text: root.egressValue
-              color: root.hasEgress ? root.fg : root.faint
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.weight: root.hasEgress ? Font.Medium : Font.Normal
-              elide: Text.ElideMiddle
+              spacing: Style.space(6)
+
+              Text {
+                textFormat: Text.PlainText
+                text: root.egressLabel
+                color: root.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.6
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.egressValue
+                color: root.hasEgress ? root.fg : root.faint
+                font.family: Style.font.family
+                font.pixelSize: Style.font.subtitle
+                font.weight: root.hasEgress ? Font.Medium : Font.Normal
+                elide: Text.ElideMiddle
+              }
             }
 
             Button {
               id: copyButton
               anchors.right: parent.right
-              anchors.rightMargin: Style.space(4)
+              anchors.rightMargin: Style.space(8)
               anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(28)
+              height: Style.space(28)
               iconText: root.copiedEgress ? "󰄵" : "󰆏"
+              tooltipText: strings.t("action.copy")
               bordered: false
-              foreground: root.copiedEgress ? root.accent : root.dim
+              foreground: root.copiedEgress ? root.accent : root.secondary
               accent: root.accent
-              horizontalPadding: Style.space(7)
-              verticalPadding: Style.space(5)
-              iconSize: Style.font.bodySmall
+              horizontalPadding: 0
+              verticalPadding: 0
+              iconSize: Style.font.body
               enabled: root.hasEgress
-              opacity: enabled ? 1 : 0.45
+              opacity: enabled ? 0.9 : 0.35
               onClicked: {
                 if (!root.hasEgress)
                   return
@@ -571,78 +568,94 @@ Item {
             }
           }
 
-          Row {
+          Rectangle {
             width: parent.width
-            spacing: Style.space(4)
+            height: Math.max(1, Style.space(1))
+            color: Util.alpha(root.fg, 0.1)
+          }
 
-            BorderSurface {
-              width: (parent.width - Style.space(4)) / 2
-              height: Style.space(36)
-              radius: Style.cornerRadius
-              color: Util.alpha(root.fg, 0.035)
-              borderSpec: Border.none()
+          // IPv4 block and last rotation share one split row.
+          Item {
+            width: parent.width
+            height: Math.max(blockColumn.implicitHeight, lastRotationColumn.implicitHeight)
+              + Style.space(20)
+
+            Item {
+              id: blockCell
+              width: Math.round((parent.width - Style.space(1)) * 0.4)
+              height: parent.height
 
               Column {
+                id: blockColumn
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Style.space(8)
+                anchors.leftMargin: Style.space(12)
                 anchors.rightMargin: Style.space(8)
-                spacing: Style.space(2)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(4)
 
                 Text {
                   textFormat: Text.PlainText
                   text: strings.t("details.block")
-                  color: root.dim
+                  color: root.secondary
                   font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
+                  font.pixelSize: Style.font.bodySmall
                 }
 
                 Row {
-                  spacing: Style.space(4)
+                  spacing: Style.space(5)
 
                   Rectangle {
-                    width: Style.space(5)
+                    width: Style.space(6)
                     height: width
                     radius: width / 2
                     anchors.verticalCenter: parent.verticalCenter
-                    color: root.blockActive ? root.accent : root.blockKnown ? root.dim : root.faint
+                    color: root.blockActive ? root.positive
+                      : root.blockKnown ? root.dim : root.faint
                   }
 
                   Text {
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: root.blockValue
-                    color: root.blockActive ? root.accent : root.blockKnown ? root.dim : root.faint
+                    color: root.blockActive ? root.positive
+                      : root.blockKnown ? root.secondary : root.faint
                     font.family: Style.font.family
-                    font.pixelSize: Style.font.bodySmall
-                    font.bold: root.blockActive
+                    font.pixelSize: Style.font.body
+                    font.weight: Font.Medium
                   }
                 }
               }
             }
 
-            BorderSurface {
-              width: (parent.width - Style.space(4)) / 2
-              height: Style.space(36)
-              radius: Style.cornerRadius
-              color: Util.alpha(root.fg, 0.035)
-              borderSpec: Border.none()
+            Rectangle {
+              id: statDivider
+              anchors.left: blockCell.right
+              width: Math.max(1, Style.space(1))
+              height: parent.height
+              color: Util.alpha(root.fg, 0.1)
+            }
+
+            Item {
+              anchors.left: statDivider.right
+              anchors.right: parent.right
+              height: parent.height
 
               Column {
+                id: lastRotationColumn
                 anchors.left: parent.left
                 anchors.right: parent.right
+                anchors.leftMargin: Style.space(12)
+                anchors.rightMargin: Style.space(12)
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Style.space(8)
-                anchors.rightMargin: Style.space(8)
-                spacing: Style.space(2)
+                spacing: Style.space(4)
 
                 Text {
                   textFormat: Text.PlainText
                   text: strings.t("details.lastRotation")
-                  color: root.dim
+                  color: root.secondary
                   font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
+                  font.pixelSize: Style.font.bodySmall
                 }
 
                 Text {
@@ -651,38 +664,45 @@ Item {
                   text: root.lastRotationText
                   color: root.hasLastRotation ? root.fg : root.faint
                   font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
+                  font.pixelSize: Style.font.body
+                  font.weight: root.hasLastRotation ? Font.Medium : Font.Normal
                   elide: Text.ElideRight
                 }
               }
             }
           }
 
+          Rectangle {
+            width: parent.width
+            height: Math.max(1, Style.space(1))
+            color: Util.alpha(root.fg, 0.1)
+          }
+
           BorderSurface {
             width: parent.width
-            height: Style.space(28)
+            height: Style.space(36)
             radius: Style.cornerRadius
             color: historyMouse.containsMouse && root.hasHistory
               ? Style.hoverFillFor(root.fg, root.accent)
-              : Util.alpha(root.fg, 0.035)
+              : "transparent"
             borderSpec: Border.none()
 
             Text {
               anchors.left: parent.left
-              anchors.leftMargin: Style.space(8)
+              anchors.leftMargin: Style.space(12)
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: strings.t("details.history")
-              color: root.hasHistory ? root.fg : root.dim
+              color: root.hasHistory ? root.secondary : root.dim
               font.family: Style.font.family
-              font.pixelSize: Style.font.caption
+              font.pixelSize: Style.font.body
             }
 
             Row {
               anchors.right: parent.right
-              anchors.rightMargin: Style.space(8)
+              anchors.rightMargin: Style.space(12)
               anchors.verticalCenter: parent.verticalCenter
-              spacing: Style.space(5)
+              spacing: Style.space(6)
 
               Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -696,7 +716,8 @@ Item {
                   ? (historyMouse.containsMouse ? root.fg : root.accent)
                   : root.faint
                 font.family: Style.font.family
-                font.pixelSize: Style.font.caption
+                font.pixelSize: Style.font.body
+                font.weight: root.hasHistory ? Font.Medium : Font.Normal
               }
 
               Text {
@@ -724,7 +745,7 @@ Item {
             id: historyList
             visible: root.historyExpanded && root.hasHistory
             width: parent.width
-            spacing: Style.space(4)
+            spacing: Style.space(6)
 
             Repeater {
               model: root.history
@@ -741,7 +762,7 @@ Item {
                   Rectangle {
                     id: historyDot
                     anchors.left: parent.left
-                    anchors.leftMargin: Style.space(4)
+                    anchors.leftMargin: Style.space(12)
                     anchors.verticalCenter: parent.verticalCenter
                     width: Style.space(5)
                     height: width
@@ -778,7 +799,8 @@ Item {
                 Text {
                   visible: text !== ""
                   width: parent.width
-                  leftPadding: Style.space(15)
+                  leftPadding: Style.space(23)
+                  rightPadding: Style.space(12)
                   textFormat: Text.PlainText
                   text: root.historyDetail(modelData)
                   color: root.fg
@@ -789,41 +811,53 @@ Item {
               }
             }
           }
+
+          Item {
+            visible: root.historyExpanded && root.hasHistory
+            width: parent.width
+            height: Style.space(8)
+          }
         }
       }
 
-      Rectangle {
-        width: parent.width
-        height: Math.max(1, Style.space(1))
-        color: Util.alpha(root.fg, 0.07)
-      }
-
-      // Apps & plugins search section: search field and shown rows.
+      // Apps & plugins search section: section title, search field and rows.
       Item {
         width: parent.width
-        height: appsBody.implicitHeight + Style.space(8)
+        height: appsBody.implicitHeight
 
         Column {
           id: appsBody
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.top: parent.top
-          anchors.topMargin: Style.space(6)
-          spacing: Style.space(4)
+          spacing: Style.space(10)
+
+          Text {
+            leftPadding: Style.space(1)
+            textFormat: Text.PlainText
+            text: strings.t("apps.sectionTitle")
+            color: root.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.6
+          }
 
           Item {
             width: parent.width
-            height: Math.max(Style.space(30), filterInput.implicitHeight)
+            height: Style.space(36)
 
             TextField {
               id: filterInput
               anchors.fill: parent
-              leftPadding: searchIcon.width + Style.space(15)
-              rightPadding: searchClear.visible ? searchClear.width + Style.space(8) : Style.space(9)
+              leftPadding: Style.space(34)
+              rightPadding: searchClear.visible ? searchClear.width + Style.space(8) : Style.space(10)
               foreground: root.fg
               accent: root.accent
+              placeholderTextColor: root.muted
               font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: Style.font.body
+              verticalAlignment: TextInput.AlignVCenter
               placeholderText: strings.t("apps.searchPlaceholder")
               selectByMouse: true
               focus: true
@@ -872,13 +906,13 @@ Item {
             Text {
               id: searchIcon
               anchors.left: parent.left
-              anchors.leftMargin: Style.space(9)
+              anchors.leftMargin: Style.space(11)
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: "󰍉"
-              color: filterInput.activeFocus ? root.fg : root.dim
+              color: filterInput.activeFocus ? root.fg : root.secondary
               font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: Style.font.body
             }
 
             Item {
@@ -887,13 +921,13 @@ Item {
               width: Style.space(22)
               height: parent.height
               anchors.right: parent.right
-              anchors.rightMargin: Style.space(6)
+              anchors.rightMargin: Style.space(7)
 
               Text {
                 anchors.centerIn: parent
                 textFormat: Text.PlainText
                 text: "✕"
-                color: searchClearMouse.containsMouse ? root.fg : root.dim
+                color: searchClearMouse.containsMouse ? root.fg : root.secondary
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
               }
@@ -931,18 +965,18 @@ Item {
 
             WheelScroll {
               flickable: appsFlick
-              stepHeight: Style.space(34)
+              stepHeight: Style.space(46)
             }
 
             Column {
               id: appsColumn
               width: appsFlick.width
-              spacing: 0
+              spacing: Style.space(6)
 
               Repeater {
                 id: appsRepeater
                 model: root.visibleApps
-                delegate: Rectangle {
+                delegate: BorderSurface {
                   id: appRow
                   required property var modelData
                   required property int index
@@ -952,55 +986,50 @@ Item {
                   readonly property bool excluded: !!modelData.excluded
 
                   width: appsColumn.width
-                  height: Style.space(34)
+                  height: Style.space(42)
                   radius: Style.cornerRadius
                   color: hot
                     ? Style.hoverFillFor(root.fg, root.accent)
                     : excluded
                       ? Util.alpha(root.accent, 0.05)
-                      : "transparent"
+                      : Util.alpha(root.fg, 0.03)
+                  borderSpec: Border.flat(
+                    appRow.selectedCursor
+                      ? root.accent
+                      : hot
+                        ? Util.alpha(root.fg, 0.18)
+                        : Util.alpha(root.fg, 0.1),
+                    1)
                   enabled: !root.busy
                   opacity: root.busy ? 0.55 : 1
-
-                  Rectangle {
-                    visible: appRow.excluded
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    anchors.topMargin: Style.space(10)
-                    anchors.bottomMargin: Style.space(10)
-                    width: Style.space(2)
-                    radius: width / 2
-                    color: root.accent
-                    opacity: 0.9
-                    z: 1
-                  }
 
                   Row {
                     id: rowContent
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: Style.space(8)
-                    anchors.rightMargin: Style.space(8)
-                    spacing: Style.space(8)
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    spacing: Style.space(10)
 
                     BorderSurface {
                       id: appIconBox
-                      width: Style.space(20)
+                      width: Style.space(24)
                       height: width
-                      radius: Math.min(Style.cornerRadius, Style.space(5))
-                      color: Util.alpha(root.fg, 0.04)
+                      radius: Math.min(Style.cornerRadius, Style.space(6))
+                      color: appRow.excluded
+                        ? Util.alpha(root.accent, 0.14)
+                        : Util.alpha(root.fg, 0.055)
                       borderSpec: Border.none()
                       anchors.verticalCenter: parent.verticalCenter
 
                       Image {
                         id: appIcon
                         anchors.fill: parent
-                        anchors.margins: Style.space(2)
+                        anchors.margins: Style.space(3)
                         source: root.iconSource(modelData.icon)
-                        sourceSize.width: Style.space(16) * 2
-                        sourceSize.height: Style.space(16) * 2
+                        sourceSize.width: Style.space(18) * 2
+                        sourceSize.height: Style.space(18) * 2
                         asynchronous: true
                         cache: true
                         fillMode: Image.PreserveAspectFit
@@ -1012,9 +1041,9 @@ Item {
                         visible: appIcon.status !== Image.Ready
                         textFormat: Text.PlainText
                         text: modelData.kind === "plugin" ? "󰌷" : "󰀻"
-                        color: root.dim
+                        color: appRow.excluded ? root.accent : root.secondary
                         font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
+                        font.pixelSize: Style.font.bodySmall
                       }
                     }
 
@@ -1028,10 +1057,10 @@ Item {
                         width: Math.max(0, appNameRow.width - (appKindBadge.visible ? appKindBadge.width + appNameRow.spacing : 0))
                         textFormat: Text.PlainText
                         text: String(modelData.name || modelData.id || "")
-                        color: appRow.excluded ? root.fg : Util.alpha(root.fg, 0.88)
+                        color: appRow.excluded ? root.fg : Util.alpha(root.fg, 0.9)
                         font.family: Style.font.family
-                        font.pixelSize: Style.font.bodySmall
-                        font.weight: Font.DemiBold
+                        font.pixelSize: Style.font.body
+                        font.weight: Font.Medium
                         elide: Text.ElideRight
                       }
 
@@ -1039,7 +1068,7 @@ Item {
                         id: appKindBadge
                         visible: String(modelData.kind || "app") === "plugin"
                         width: appKindText.implicitWidth + Style.space(6)
-                        height: appKindText.implicitHeight + Style.space(1)
+                        height: appKindText.implicitHeight + Style.space(2)
                         radius: Style.space(4)
                         color: Util.alpha(root.fg, 0.07)
                         borderSpec: Border.none()
@@ -1050,7 +1079,7 @@ Item {
                           anchors.centerIn: parent
                           textFormat: Text.PlainText
                           text: strings.t("apps.plugin")
-                          color: root.dim
+                          color: root.secondary
                           font.family: Style.font.family
                           font.pixelSize: Style.font.caption
                         }
@@ -1060,24 +1089,13 @@ Item {
                     ToggleSwitch {
                       id: appToggle
                       checked: !!modelData.excluded
-                      trackHeight: Math.max(16, Math.round(Style.spacing.controlHeight * 0.55))
+                      trackHeight: Math.max(18, Math.round(Style.spacing.controlHeight * 0.75))
                       rounded: Style.cornerRadius > 0
                       foreground: root.fg
                       accent: root.accent
                       interactive: false
                       anchors.verticalCenter: parent.verticalCenter
                     }
-                  }
-
-                  Rectangle {
-                    anchors.fill: parent
-                    radius: appRow.radius
-                    color: "transparent"
-                    border.color: root.accent
-                    border.width: Style.space(1)
-                    antialiasing: true
-                    visible: appRow.selectedCursor
-                    z: 2
                   }
 
                   MouseArea {

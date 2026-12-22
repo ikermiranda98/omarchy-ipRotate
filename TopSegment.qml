@@ -2,7 +2,8 @@ import QtQuick
 import qs.Commons
 import qs.Ui
 
-// Segment button inside the ipRotate panel's top-bar action capsule.
+// Action button in the ipRotate panel's top bar. Renders as a text button
+// when `label` is set, or as a square icon-only button when it is empty.
 BorderSurface {
   id: root
 
@@ -17,14 +18,20 @@ BorderSurface {
 
   readonly property bool hot: pointer.containsMouse
   readonly property bool iconOnly: root.label === ""
+  readonly property color neutral: Commons.Color.popups.text
 
-  width: root.iconOnly ? Style.space(28) : row.implicitWidth + Style.space(20)
-  height: Style.space(28)
-  radius: Math.max(0, Style.cornerRadius - Style.space(2))
+  width: root.iconOnly ? Style.space(32) : row.implicitWidth + Style.space(24)
+  height: Style.space(32)
+  radius: Style.cornerRadius
   color: pointer.pressed ? Util.alpha(tone, 0.2)
-    : hot ? Util.alpha(tone, 0.11)
-    : "transparent"
-  borderSpec: Border.none()
+    : hot ? Util.alpha(tone, 0.1)
+    : root.emphasized ? Util.alpha(tone, 0.07)
+    : Util.alpha(neutral, 0.045)
+  borderSpec: Border.flat(
+    hot ? Util.alpha(tone, 0.35)
+      : root.emphasized ? Util.alpha(tone, 0.3)
+      : Util.alpha(neutral, 0.14),
+    1)
   opacity: enabled ? 1 : 0.45
 
   Behavior on color { ColorAnimation { duration: Style.duration(120) } }
@@ -41,7 +48,7 @@ BorderSurface {
       text: root.leadingIcon
       color: root.tone
       font.family: Style.font.family
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: Style.font.body
 
       RotationAnimation on rotation {
         from: 0
@@ -59,7 +66,7 @@ BorderSurface {
       text: root.label
       color: root.tone
       font.family: Style.font.family
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: Style.font.body
       font.weight: root.emphasized ? Font.DemiBold : Font.Medium
     }
   }
