@@ -72,13 +72,6 @@ refresh_desktop() {
     gtk-update-icon-cache -q -t -f "$DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
 }
 
-update_legacy_references() {
-  local opencode_plugin="$CONFIG_HOME/opencode/plugin/warp-rotate.ts"
-  if [[ -f "$opencode_plugin" ]] && grep -Fq "$LEGACY_SCRIPT" "$opencode_plugin"; then
-    sed -i "s|$LEGACY_SCRIPT|$TARGET/helper/omarchy-rotate.sh|g" "$opencode_plugin" || true
-  fi
-}
-
 if (( UNINSTALL )); then
   if (( ! ASSUME_YES )); then
     if [[ -t 0 ]]; then
@@ -143,7 +136,6 @@ if (( FRESH_INSTALL )); then
 fi
 
 if [[ -e "$LEGACY_SCRIPT" ]]; then
-  update_legacy_references
   rm -f "$LEGACY_SCRIPT"
   say "Removed old standalone $LEGACY_SCRIPT (the engine now lives inside the plugin)"
 fi

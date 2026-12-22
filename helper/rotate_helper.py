@@ -2,9 +2,8 @@
 """rotate_helper — backend for the omarchy-rotate Omarchy bar widget.
 
 The widget starts this long-lived process and talks newline-delimited JSON on
-stdin/stdout. It never asks the user for commands: every action invokes the
-bundled helper/omarchy-rotate.sh with an argv list (no shell), with notifications
-disabled and without trying to open a terminal.
+stdin/stdout. It never asks the user for commands: WARP actions invoke the
+bundled helper/omarchy-rotate.sh with an argv list (no shell).
 
 Commands (one JSON object per line):
 
@@ -24,9 +23,9 @@ Events:
   {"event":"hello","version":"...","script":"/path/helper/omarchy-rotate.sh"}
   {"event":"status","fast":bool,"data":{...}}
   {"event":"apps","items":[...]}
-  {"event":"busy","active":bool,"action":"...","app":"..."}
-  {"event":"refreshing","active":bool}
-  {"event":"action","action":"...","ok":bool,"message":"...","app":"...","excluded":bool,"active":false}
+  {"event":"busy","active":bool,"action":"..."}
+  {"event":"rotating","active":bool}
+  {"event":"rotation","ok":bool,"at":epoch}  a rotation succeeded or failed
   {"event":"error","message":"..."}
 
 Fast status is refreshed periodically in the background (more often while the
@@ -51,6 +50,8 @@ from pathlib import Path
 VERSION = "2.1.0"
 FAST_BACKGROUND = 8.0
 FAST_FOREGROUND = 3.0
+ROTATING_POLL = 0.3
+MARKER_STALE_AFTER = 900
 STATUS_TIMEOUT = 20
 APPS_TIMEOUT = 15
 ACTION_TIMEOUT = 240
@@ -172,7 +173,6 @@ class Runner:
             raise FileNotFoundError("script-not-found")
         env = os.environ.copy()
         env["WARP_ROTATE_NO_TTY"] = "1"
-        env["NOTIFY"] = "0"
         return subprocess.run(
             [self.bash, script, *args],
             capture_output=True,
@@ -182,6 +182,56 @@ class Runner:
             stdin=subprocess.DEVNULL,
             close_fds=True,
         )
+
+    def state_dir(self) -> Path:
+        state_home = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
+        return state_home / "warp-rotate"
+
+    def rotating_active(self) -> bool:
+        """True while the shared rotation marker is present and fresh."""
+        marker = self.state_dir() / "in-progress"
+        try:
+            raw = marker.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            return False
+        if not raw:
+            return True
+        try:
+            stamp = int(raw.split()[0])
+        except (ValueError, IndexError):
+            return True
+        if stamp <= 0:
+            return True
+        return (time.time() - stamp) < MARKER_STALE_AFTER
+
+    def last_rotate_at(self) -> int:
+        """Epoch of the last successful rotation (0 if unknown)."""
+        try:
+            raw = (self.state_dir() / "last-rotate").read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            return 0
+        try:
+            stamp = int(raw.split()[0])
+        except (ValueError, IndexError):
+            return 0
+        return stamp if stamp > 0 else 0
+
+    def rotation_result(self) -> tuple[bool, int] | None:
+        """Outcome of the last finished rotation: (ok, epoch)."""
+        try:
+            raw = (self.state_dir() / "last-result").read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            return None
+        parts = raw.split()
+        if len(parts) < 2 or parts[0] not in ("ok", "fail"):
+            return None
+        try:
+            stamp = int(parts[1])
+        except ValueError:
+            return None
+        if stamp <= 0:
+            return None
+        return (parts[0] == "ok", stamp)
 
     def set_error(self, message: str) -> None:
         if message != self.last_error:
@@ -301,17 +351,12 @@ class Runner:
             emit(event="status", fast=True, data=data)
 
     def do_full(self) -> None:
-        emit(event="refreshing", active=True)
-        status = apps = None
-        try:
-            status = self.fetch_status(fast=False)
-            apps = self.fetch_apps()
-            if status is not None:
-                emit(event="status", fast=False, data=status)
-            if apps is not None:
-                emit(event="apps", items=apps)
-        finally:
-            emit(event="refreshing", active=False)
+        status = self.fetch_status(fast=False)
+        apps = self.fetch_apps()
+        if status is not None:
+            emit(event="status", fast=False, data=status)
+        if apps is not None:
+            emit(event="apps", items=apps)
 
     # -------------------------------------------------------------- actions
 
@@ -320,64 +365,23 @@ class Runner:
         action: str,
         args: list[str],
         *,
-        app_id: str = "",
-        fallback_excluded: bool = False,
         timeout: float = ACTION_TIMEOUT,
         full_status: bool = True,
     ) -> None:
-        emit(event="busy", active=True, action=action, app=app_id)
-        ok = False
-        message = ""
+        emit(event="busy", active=True, action=action)
         try:
             try:
-                res = self.run(args, timeout)
-                ok = res.returncode == 0
-                output = (res.stdout or "") + ("\n" + res.stderr if res.stderr else "")
-                message = clean_text(output, MAX_DETAIL)
-                if not ok and not message:
-                    message = f"exit {res.returncode}"
-            except FileNotFoundError:
-                message = "script-not-found"
-            except subprocess.TimeoutExpired:
-                message = "timeout"
-
-            emit(event="refreshing", active=True)
-            apps = status = None
-            try:
-                apps = self.fetch_apps()
-                status = self.fetch_status(fast=not full_status)
-            finally:
-                emit(event="refreshing", active=False)
-
-            excluded = fallback_excluded
-            if app_id and apps is not None:
-                for app in apps:
-                    if app["id"] == app_id:
-                        excluded = app["excluded"]
-                        break
+                self.run(args, timeout)
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass
+            apps = self.fetch_apps()
+            status = self.fetch_status(fast=not full_status)
             if apps is not None:
                 emit(event="apps", items=apps)
             if status is not None:
                 emit(event="status", fast=not full_status, data=status)
-            emit(
-                event="action",
-                action=action,
-                ok=ok,
-                message=message,
-                app=app_id,
-                excluded=bool(excluded),
-                active=False,
-            )
-        except Exception as exc:  # keep the helper alive and unblock the UI
-            emit(
-                event="action",
-                action=action,
-                ok=False,
-                message=clean_text(str(exc), MAX_DETAIL),
-                app=app_id,
-                excluded=fallback_excluded,
-                active=False,
-            )
+        finally:
+            emit(event="busy", active=False)
 
     # ------------------------------------------------------------ commands
 
@@ -399,7 +403,10 @@ class Runner:
             if apps is not None:
                 emit(event="apps", items=apps)
         elif cmd == "rotate":
+            before = self.rotation_result()
             self.run_action("rotate", ["--force"])
+            if self.rotation_result() == before:
+                emit(event="rotation", ok=False, at=int(time.time()))
         elif cmd == "power":
             if message.get("on"):
                 self.run_action("on", ["--on"], timeout=120)
@@ -408,31 +415,17 @@ class Runner:
         elif cmd == "set-app":
             app_id = message.get("app")
             if not valid_app_id(app_id):
-                emit(
-                    event="action", action="app", ok=False, message="invalid-app",
-                    app="", excluded=False, active=False,
-                )
+                self.set_error("invalid-app")
             else:
-                want = bool(message.get("excluded"))
-                flag = "--exclude-app" if want else "--include-app"
-                self.run_action(
-                    "app", [flag, app_id], app_id=app_id, fallback_excluded=want,
-                    full_status=False,
-                )
+                flag = "--exclude-app" if message.get("excluded") else "--include-app"
+                self.run_action("app", [flag, app_id], full_status=False)
         elif cmd == "set-plugin":
             plugin_id = message.get("plugin")
             if not valid_plugin_id(plugin_id):
-                emit(
-                    event="action", action="plugin", ok=False, message="invalid-plugin",
-                    app="", excluded=False, active=False,
-                )
+                self.set_error("invalid-plugin")
             else:
-                want = bool(message.get("excluded"))
-                flag = "--exclude-plugin" if want else "--include-plugin"
-                self.run_action(
-                    "plugin", [flag, plugin_id], app_id=plugin_id, fallback_excluded=want,
-                    full_status=False,
-                )
+                flag = "--exclude-plugin" if message.get("excluded") else "--include-plugin"
+                self.run_action("plugin", [flag, plugin_id], full_status=False)
         else:
             emit(event="error", message="unknown-command")
         return False
@@ -485,6 +478,28 @@ def main() -> int:
     if apps is not None:
         emit(event="apps", items=apps)
 
+    last_rotating = runner.rotating_active()
+    emit(event="rotating", active=last_rotating)
+    last_result = runner.rotation_result()
+    last_rotated = runner.last_rotate_at()
+
+    def sync_rotating() -> None:
+        nonlocal last_rotating, last_result, last_rotated
+        result = runner.rotation_result()
+        if result is not None:
+            if result != last_result:
+                last_result = result
+                emit(event="rotation", ok=result[0], at=result[1])
+        else:
+            landed = runner.last_rotate_at()
+            if landed and landed != last_rotated:
+                last_rotated = landed
+                emit(event="rotation", ok=True, at=landed)
+        active = runner.rotating_active()
+        if active != last_rotating:
+            last_rotating = active
+            emit(event="rotating", active=active)
+
     reader = LineReader()
     pending: deque[str] = deque()
     interval = FAST_FOREGROUND if runner.foreground else FAST_BACKGROUND
@@ -497,7 +512,7 @@ def main() -> int:
         else:
             if reader.eof and not reader.has_pending():
                 break
-            timeout = max(0.0, next_fast - time.monotonic())
+            timeout = min(max(0.0, next_fast - time.monotonic()), ROTATING_POLL)
             try:
                 ready, _, _ = select.select([reader.fd], [], [], timeout)
             except (OSError, ValueError):
@@ -510,8 +525,10 @@ def main() -> int:
                 else:
                     if reader.eof:
                         break
+                    sync_rotating()
                     continue
             else:
+                sync_rotating()
                 if time.monotonic() >= next_fast:
                     runner.do_fast()
                     interval = FAST_FOREGROUND if runner.foreground else FAST_BACKGROUND
@@ -538,6 +555,7 @@ def main() -> int:
             stop = False
         if stop:
             break
+        sync_rotating()
         interval = FAST_FOREGROUND if runner.foreground else FAST_BACKGROUND
         next_fast = time.monotonic() + interval
 

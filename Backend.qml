@@ -9,11 +9,11 @@ Item {
   property bool wantRunning: true
   property bool foreground: false
 
-  property bool ready: false
-  property bool refreshing: false
   property bool busy: false
   property string busyAction: ""
-  property string busyApp: ""
+  // Whether a rotation is running, even one started outside this helper
+  // (the CLI or a manual wake-up marker).
+  property bool rotating: false
 
   property bool statusLoaded: false
   property var status: ({})
@@ -22,17 +22,7 @@ Item {
 
   property string error: ""
 
-  // Last completed action, for the confirmation line in the popup.
-  property string action: ""
-  property bool actionOk: false
-  property string actionMessage: ""
-  property string actionApp: ""
-  property bool actionExcluded: false
-  property int actionSeq: 0
-
-  signal statusReceived()
-  signal appsReceived()
-  signal actionReceived()
+  signal rotationFinished(bool ok)
 
   readonly property string helperPath: {
     var url = Qt.resolvedUrl("helper/rotate_helper.py").toString()
@@ -46,8 +36,6 @@ Item {
   }
 
   function refreshFull() { send({ "cmd": "refresh" }) }
-  function refreshFast() { send({ "cmd": "fast" }) }
-  function loadApps() { send({ "cmd": "apps" }) }
   function rotate() { send({ "cmd": "rotate" }) }
   function power(on) { send({ "cmd": "power", "on": !!on }) }
   function setAppExcluded(id, excluded) {
@@ -56,21 +44,12 @@ Item {
   function setPluginExcluded(id, excluded) {
     send({ "cmd": "set-plugin", "plugin": String(id || ""), "excluded": !!excluded })
   }
-
   function setForeground(active) {
     var next = !!active
     if (root.foreground === next)
       return
     root.foreground = next
     send({ "cmd": next ? "open" : "close" })
-  }
-
-  function clearResult() {
-    root.action = ""
-    root.actionOk = false
-    root.actionMessage = ""
-    root.actionApp = ""
-    root.actionExcluded = false
   }
 
   function handleLine(line) {
@@ -82,7 +61,6 @@ Item {
     }
     switch (message.event) {
     case "hello":
-      root.ready = true
       if (root.foreground)
         send({ "cmd": "open" })
       return
@@ -90,35 +68,21 @@ Item {
       root.status = (message.data && typeof message.data === "object") ? message.data : ({})
       root.statusLoaded = true
       root.error = ""
-      root.statusReceived()
       return
     case "apps":
       root.apps = Array.isArray(message.items) ? message.items : []
       root.appsLoaded = true
       root.error = ""
-      root.appsReceived()
-      return
-    case "refreshing":
-      root.refreshing = !!message.active
       return
     case "busy":
       root.busy = !!message.active
       root.busyAction = root.busy ? String(message.action || "") : ""
-      root.busyApp = root.busy ? String(message.app || "") : ""
-      if (root.busy)
-        root.clearResult()
       return
-    case "action":
-      root.busy = false
-      root.busyAction = ""
-      root.busyApp = ""
-      root.action = String(message.action || "")
-      root.actionOk = !!message.ok
-      root.actionMessage = String(message.message || "")
-      root.actionApp = String(message.app || "")
-      root.actionExcluded = !!message.excluded
-      root.actionSeq += 1
-      root.actionReceived()
+    case "rotating":
+      root.rotating = !!message.active
+      return
+    case "rotation":
+      root.rotationFinished(!!message.ok)
       return
     case "error":
       root.error = String(message.message || "")
@@ -140,11 +104,9 @@ Item {
       onRead: function(line) { console.log("omarchy-rotate helper:", line) }
     }
     onExited: function(exitCode) {
-      root.ready = false
       root.busy = false
       root.busyAction = ""
-      root.busyApp = ""
-      root.refreshing = false
+      root.rotating = false
       if (root.wantRunning)
         restartTimer.restart()
     }

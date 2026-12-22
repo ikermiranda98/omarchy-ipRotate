@@ -28,7 +28,7 @@ class ManifestTests(unittest.TestCase):
 class LayoutTests(unittest.TestCase):
     def test_required_plugin_files_exist_and_are_executable(self):
         for path in (
-            "Backend.qml", "BarWidget.qml", "Controls.qml",
+            "Backend.qml", "BarWidget.qml", "Controls.qml", "TopPill.qml",
             "helper/rotate_helper.py", "helper/omarchy-rotate.sh",
             "i18n/en.json", "i18n/es.json", "install.sh",
             "packaging/omarchy-rotate.desktop", "packaging/omarchy-rotate.svg",

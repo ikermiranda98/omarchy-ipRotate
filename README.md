@@ -17,23 +17,35 @@ drives internally.
 
 ## What works
 
-- **Bar entry with planet icon.** The planet is shown connected or
-  disconnected (urgent color). When WARP is connected and apps, browsers or
-  plugins are excluded, the excluded count is drawn small in the bottom-right
-  corner of the icon, with its bottom aligned to the icon and respecting the
-  bar margins.
-- **One-row compact panel (380 px).** Icon, name with live status, rotate
-  button and power button in a single header row, followed by the IPv4 block
-  state and the current egress address.
-- **Rotation details and history.** The panel shows the last rotation time,
-  a live cooldown countdown, and an expandable short history of recent
-  rotations with success/failure, time and old → new egress (or the failure
-  detail). History comes from the same log used by the engine.
+- **Bar entry with planet icon.** The planet keeps the bar's normal
+  foreground colour while connected and the urgent colour while disconnected.
+  Satellite animations use only two colour families: green for a working
+  connection and red for a failure. While ipRotate is working, a green
+  satellite orbits the planet; a successful rotation crashes onto one of the
+  planet's landmasses, lands a compact green patch over a quarter of the
+  planet at the hit point and leaves the satellite's green dot parked on that
+  exact spot, blinking every 1.5 s as a permanent mark. A failed rotation
+  ejects a red fire trail and leaves the previous mark untouched. The bar
+  icon shows no hover tooltip.
+- **Minimal accordion panel (360 px, scrollable).** The top bar pairs the
+  **Network** toggle directly with the centred Rotate IP and Turn off
+  buttons, with no logo, title or label. Thin separators divide the
+  collapsible sections: **Network** (current egress address, IPv4
+  block, last rotation and expandable history; the address has a copy button
+  next to it), then a search field (its placeholder says it is for finding
+  apps to exclude)
+  with the currently excluded apps listed right below it as compact
+  single-line rows; typing searches all apps. No nested cards, apps section
+  title, permanent full app list or per-app descriptions clutter the panel.
+- **Rotation details and history.** The panel shows the last rotation time
+  and an expandable short history of recent rotations with success/failure,
+  time and old → new egress (or the failure detail). History comes from the
+  same log used by the engine.
 - **Rotate IP.** Rotates the WARP egress IP immediately (ignoring the
   cooldown) and turns WARP on first if it was off. The button spins while the
   helper works.
 - **Turn off.** Shown only while WARP is on; turns WARP off and removes the
-  IPv4 block. Both header buttons are icon-only with tooltips.
+  IPv4 block. Both top-bar actions are labeled buttons with icons.
 - **Applications and browsers outside WARP.** Any app from the menu can be
   excluded or included in hot, including Google Chrome and other
   Chromium-based browsers: Chromium, Brave, Microsoft Edge, Vivaldi and Opera,
@@ -49,26 +61,28 @@ drives internally.
 - **Nothing excluded on a fresh install.** Chrome, browsers, apps and plugins
   stay on WARP until you exclude them from the panel. Updating keeps existing
   exclusions.
-- **Search, filters and icons.** The search field receives focus when the
+- **Smart search and icons.** The search field receives focus when the
   panel opens, shows app icons and localized `.desktop` names/comments
   (following `~/.config/omarchy/language` or the session locale), folds
-  accents and matches every word. The **All / Excluded** filter buttons show
-  all entries or only what is currently outside WARP.
+  accents and matches every word. Matches are ranked by relevance: exact and
+  prefix matches on the app name or id first, then word prefixes, substrings
+  and comments.
 - **Keyboard.** `↑`/`↓` move the selection, `PageUp`/`PageDown` page through
   the list, `Home`/`End` jump to the ends, `Enter` toggles the selected app or
   plugin, and `Esc` clears the query (a second `Esc` closes the panel).
 - **Excluded-first ordering.** Excluded apps and plugins appear first and the
-  rest alphabetically, also inside search results. Toggling an entry keeps the
-  selection on the same app or plugin across reordering.
+  rest alphabetically; while searching, relevance ranks entries inside both
+  groups. Toggling an entry keeps the selection on the same app or plugin
+  across reordering.
 - **Automatic refresh.** Full status with egress probes and the app list
   refresh when the panel opens and after every action; local fast status
-  refreshes periodically in the background. There is no refresh button, but
-  IPC `refresh` is available.
+  refreshes periodically in the background.
+- **No notifications.** Rotation runs silently and the panel shows no action
+  or error banners; outcomes are recorded in history.
 - **Omarchy integration.** Native components (`BarWidget`, `WidgetButton`,
-  `KeyboardPanel`, `Button`, `ButtonGroup`, `ToggleSwitch`, `TextField`,
-  `BorderSurface`, `Flickable`, `WheelScroll`), active theme tokens, motion,
-  English/Spanish translations, and an app-launcher shortcut installed by
-  `install.sh`.
+  `KeyboardPanel`, `Button`, `ToggleSwitch`, `TextField`, `BorderSurface`,
+  `Flickable`, `WheelScroll`), active theme tokens, motion, English/Spanish
+  translations, and an app-launcher shortcut installed by `install.sh`.
 - **WARP rotation core.** Blocks IPv4 inside the tunnel so egress uses IPv6,
   reconnects in levels, verifies that the egress IP really changed, keeps a
   watchdog that lifts the block if IPv6 is lost, and honors cooldowns.
@@ -85,8 +99,8 @@ drives internally.
   normal Omarchy install).
 - `bash`, `systemd`, `nftables`, `curl`, `sudo` and Cloudflare WARP
   (`warp-cli` / `warp-svc`).
-- Optional: `gum` for prompts, `notify-send` for error notifications, and
-  Google Chrome or another supported Chromium browser for browser exclusion.
+- Optional: `gum` for prompts, and Google Chrome or another supported
+  Chromium browser for browser exclusion.
 
 Run the widget as your normal user; never as root. The engine asks for `sudo`
 only for the system operations that need it.
@@ -175,10 +189,7 @@ DEEP_COOLDOWN=900   # seconds between re-registrations
 TRIES=8             # reconnects per level
 TIMEOUT=25          # seconds waiting for "Connected"
 WARP_MTU=1280       # tunnel MTU (1280-1500)
-NOTIFY=0            # disable error notifications
 AUTO_SUDOERS=0      # do not install the sudoers rule automatically
-KILL_SOCKETS=0      # do not cut opencode connections while rotating
-KILL_ALL=1          # cut all HTTPS (:443) if opencode has no connections
 POST_ROTATE_CMD=    # command to run after rotating
 WARP_HISTORY_MAX=6  # rotations shown in panel history (capped at 20)
 OMARCHY_ROTATE_SCRIPT=/path/omarchy-rotate.sh  # override the helper's bundled engine
@@ -201,7 +212,6 @@ OMARCHY_LANGUAGE_FILE=/path/language  # override the language file for app names
 | `~/.local/share/applications/omarchy-rotate.desktop` | App-launcher shortcut to the widget popup. |
 | `~/.config/systemd/user/omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf` | User drop-in for Chrome bypass. |
 | `~/.config/systemd/user/<plugin-unit>.d/10-iprotate-bypass.conf` | Drop-in that puts an excluded plugin's user service in `chromebypass.slice` (for Omdrop: `airdrop-receiver.service.d/10-iprotate-bypass.conf`). |
-| `~/.config/opencode/plugin/warp-rotate.ts` | Optional opencode quota-rotation plugin, regenerated when it exists. |
 
 System files applied on demand by the engine:
 
@@ -226,8 +236,8 @@ printf '%s\n' '{"cmd":"fast"}' '{"cmd":"apps"}' '{"cmd":"quit"}' \
 
 The helper speaks one JSON object per line on stdin/stdout. It also accepts
 `{"cmd":"set-plugin","plugin":"netmojo.omdrop","excluded":true}` (and
-`false`) alongside `set-app`. Add `2>` to see diagnostics. The engine can also
-be inspected directly while debugging:
+`false`) alongside `set-app`. Add `2>` to see diagnostics. The engine can
+also be inspected directly while debugging:
 
 ```bash
 ~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --status
@@ -256,9 +266,8 @@ desktop-entry validation on every push to `main` and on pull requests.
   `Backend.qml`, `Controls.qml`, `helper/` and `i18n/` live at the root.
 - `helper/rotate_helper.py` is a persistent Python process that talks
   newline-delimited JSON to QML and runs `helper/omarchy-rotate.sh` with
-  `WARP_ROTATE_NO_TTY=1` and `NOTIFY=0` (no terminal, no duplicate
-  notifications). It validates and normalizes app/plugin entries, including
-  `kind`, `icon` and browser family.
+  `WARP_ROTATE_NO_TTY=1` (no terminal prompts). It validates and normalizes
+  app/plugin entries, including `kind`, `icon` and browser family.
 - Fast status refreshes every few seconds; full status with egress probes and
   the app/plugin list refresh on open, on `refresh` IPC and after actions.
 - The UI uses native Omarchy components, active theme tokens, app icons
@@ -337,8 +346,8 @@ desktop-entry validation on every push to `main` and on pull requests.
   (or the plugin's own unit drop-in), and inspect
   `systemctl --user show airdrop-receiver.service -p Slice -p DropInPaths`.
 - **Rotation asks for a password:** run the engine once in a terminal with
-  `--install-sudoers`, or let the helper's first rotation install the limited
-  rule.
+  `--install-sudoers`; the panel's helper runs non-interactively and cannot
+  install the limited sudoers rule from the popup.
 - **QML errors:** check
   `journalctl --user -u omarchy-shell` or the shell log for `omarchy-rotate`.
 - **State looks stuck:** status and history are under

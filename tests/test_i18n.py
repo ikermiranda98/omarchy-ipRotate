@@ -35,6 +35,15 @@ class CatalogTests(unittest.TestCase):
             missing = sorted(used - set(catalog))
             self.assertEqual(missing, [], f"{lang}.json is missing {missing}")
 
+    def test_every_catalog_key_is_used_by_qml(self):
+        pattern = re.compile(r'strings\.(?:t|tn)\("([^"]+)"')
+        used = set()
+        for path in ROOT.glob("*.qml"):
+            used.update(pattern.findall(path.read_text(encoding="utf-8")))
+        for lang, catalog in CATALOGS.items():
+            unused = sorted(set(catalog) - used)
+            self.assertEqual(unused, [], f"{lang}.json has unused keys {unused}")
+
 
 if __name__ == "__main__":
     unittest.main()

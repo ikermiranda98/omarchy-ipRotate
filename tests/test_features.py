@@ -638,7 +638,6 @@ class HelperValidationTests(unittest.TestCase):
             }))
             action.assert_called_once_with(
                 "plugin", ["--exclude-plugin", "netmojo.omdrop"],
-                app_id="netmojo.omdrop", fallback_excluded=True,
                 full_status=False,
             )
         with mock.patch.object(runner, "run_action") as action:
@@ -647,7 +646,6 @@ class HelperValidationTests(unittest.TestCase):
             }))
             action.assert_called_once_with(
                 "plugin", ["--include-plugin", "netmojo.omdrop"],
-                app_id="netmojo.omdrop", fallback_excluded=False,
                 full_status=False,
             )
 
@@ -660,10 +658,7 @@ class HelperValidationTests(unittest.TestCase):
                 "cmd": "set-plugin", "plugin": "../evil", "excluded": True,
             }))
         action.assert_not_called()
-        self.assertEqual(emitted, [{
-            "event": "action", "action": "plugin", "ok": False,
-            "message": "invalid-plugin", "app": "", "excluded": False, "active": False,
-        }])
+        self.assertEqual(emitted, [{"event": "error", "message": "invalid-plugin"}])
 
     def test_set_plugin_action_emits_recomputed_state(self):
         runner = rotate_helper.Runner()
@@ -681,16 +676,16 @@ class HelperValidationTests(unittest.TestCase):
                 mock.patch.object(rotate_helper, "emit", side_effect=lambda **kw: emitted.append(kw)):
             runner.run_action(
                 "plugin", ["--exclude-plugin", "netmojo.omdrop"],
-                app_id="netmojo.omdrop", fallback_excluded=False,
                 full_status=False,
             )
-        final = [e for e in emitted if e.get("event") == "action"]
-        self.assertEqual(len(final), 1)
-        self.assertTrue(final[0]["ok"])
-        self.assertEqual(final[0]["action"], "plugin")
-        self.assertEqual(final[0]["app"], "netmojo.omdrop")
-        self.assertTrue(final[0]["excluded"])
-        self.assertEqual(final[0]["message"], "listo")
+        self.assertEqual(emitted[0], {"event": "busy", "active": True, "action": "plugin"})
+        self.assertEqual(emitted[-1], {"event": "busy", "active": False})
+        apps_events = [e for e in emitted if e.get("event") == "apps"]
+        self.assertEqual(apps_events, [{"event": "apps", "items": apps}])
+        status_events = [e for e in emitted if e.get("event") == "status"]
+        self.assertEqual(status_events, [{
+            "event": "status", "fast": True, "data": {"ok": True},
+        }])
 
 
 if __name__ == "__main__":

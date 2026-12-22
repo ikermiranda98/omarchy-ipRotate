@@ -6,7 +6,7 @@
 #
 # WARP conserva el egress IPv4 del colo y cambia el IPv6 al reconectar, así que
 # el script bloquea IPv4 en el túnel con nftables para forzar IPv6, que es lo
-# único que renueva la cuota. El bloqueo es persistente y lo vigila un watchdog
+# único que renueva la IP de salida. El bloqueo es persistente y lo vigila un watchdog
 # que lo retira si el túnel pierde IPv6. Si el v6 no está disponible, cae solo a
 # IPv4 en vez de dejarte sin red.
 #
@@ -19,8 +19,6 @@
 #                                  preferencia de exclusiones se conserva)
 #   omarchy-rotate.sh --force      ignora el enfriamiento entre rotaciones
 #   omarchy-rotate.sh --v4         no bloquea IPv4 (si el v6 no te funciona)
-#   omarchy-rotate.sh --if-limited solo rota si opencode registró el límite de
-#                                  cuota después de la última rotación
 #   omarchy-rotate.sh --status --json   estado legible por la app (--fast evita
 #                                  sondear la red para refrescos locales)
 #   omarchy-rotate.sh --list-apps --json
@@ -59,11 +57,7 @@
 #   TRIES=8             reconexiones por nivel
 #   TIMEOUT=25          segundos máximos esperando "Connected"
 #   WARP_MTU=1280       MTU del túnel
-#   NOTIFY=0            sin avisos de escritorio
 #   AUTO_SUDOERS=0      no instalar sola la regla sudo sin contraseña
-#   KILL_SOCKETS=0      no cortar las conexiones de opencode al rotar
-#   KILL_ALL=1          si opencode no tiene conexiones abiertas, cortar todas
-#                       las HTTPS (:443) del equipo (navegador incluido)
 #   POST_ROTATE_CMD=    comando a ejecutar tras rotar
 #
 # Sale con 0 si rota (o si está en enfriamiento / no hace falta) y con 1 si falla.
@@ -85,18 +79,11 @@ WARP_MTU="${WARP_MTU:-1280}"
 TRACE="${TRACE:-https://www.cloudflare.com/cdn-cgi/trace}"
 TRACE_FALLBACK="${TRACE_FALLBACK:-1}"
 TRACE_TIMEOUT="${TRACE_TIMEOUT:-6}"
-NOTIFY="${NOTIFY:-1}"
 FORCE="${FORCE:-0}"
 FORCE_V6="${FORCE_V6:-1}"
 QUIET="${QUIET:-0}"
-KILL_SOCKETS="${KILL_SOCKETS:-${WARP_ROTATE_KILL_SOCKETS:-1}}"
 AUTO_SUDOERS="${AUTO_SUDOERS:-1}"
-KILL_ALL="${KILL_ALL:-${WARP_ROTATE_KILL_ALL:-0}}"
 POST_ROTATE_CMD="${POST_ROTATE_CMD:-}"
-# Ojo: no metas el valor por defecto dentro de "${VAR:-...}": bash 5.3 trata el
-# apóstrofo de "today's" como comilla y el script entero deja de parsear.
-DEFAULT_LIMIT_PATTERN="FreeUsageLimit|FreeTierError|Free usage exceeded|free usage limit|used today's free"
-LIMIT_PATTERN="${LIMIT_PATTERN:-$DEFAULT_LIMIT_PATTERN}"
 
 WARP_IF="${WARP_IF:-}"
 REG_FILE="${WARP_REG_FILE:-/var/lib/cloudflare-warp/reg.json}"
@@ -112,11 +99,10 @@ HISTORY="$STATE_DIR/history.log"
 MARKER="$STATE_DIR/in-progress"
 PREFIX_FILE="$STATE_DIR/used-prefixes"
 LAST_FILE="$STATE_DIR/last-rotate"
+RESULT_FILE="$STATE_DIR/last-result"
 RULE_SUM_FILE="$STATE_DIR/sudoers.sum"
 RULE_OFF_FILE="$STATE_DIR/sudoers-off"
 LOCKFILE="${XDG_RUNTIME_DIR:-/tmp}/warp-rotate.lock"
-OPENCODE_LOG_DIR="${OPENCODE_LOG_DIR:-$HOME/.local/share/opencode/log}"
-OPENCODE_PLUGIN_DIR="${OPENCODE_PLUGIN_DIR:-$HOME/.config/opencode/plugin}"
 SUDOERS_FILE="${WARP_SUDOERS_FILE:-/etc/sudoers.d/warp-rotate}"
 
 # Exclusión de navegadores Chromium (Chrome, Chromium, Brave, Edge, Vivaldi,
@@ -266,12 +252,6 @@ rotation_history_json() {
     printf ']'
 }
 
-notify_failure() {
-    [[ "$NOTIFY" == "1" ]] || return 0
-    command -v notify-send >/dev/null 2>&1 || return 0
-    notify-send -a warp-rotate "warp-rotate" "${1:-no se pudo rotar}" >/dev/null 2>&1 || true
-}
-
 usage() {
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
     exit 0
@@ -280,7 +260,6 @@ usage() {
 # ------------------------------------------------------------- argumentos
 
 MODE="rotate"
-IF_LIMITED=0
 JSON_OUT=0
 FAST=0
 APP_ID=""
@@ -333,7 +312,6 @@ while (($#)); do
             ;;
         --force) FORCE=1 ;;
         --v4) FORCE_V6=0 ;;
-        --if-limited) IF_LIMITED=1 ;;
         --install-sudoers) MODE="install-sudoers" ;;
         --remove-sudoers) MODE="remove-sudoers" ;;
         --quiet | -q) QUIET=1 ;;
@@ -357,7 +335,7 @@ validate_config() {
         [[ "$val" =~ ^[0-9]+$ ]] || die "$v debe ser un entero mayor o igual que 0 (vale '$val')"
         printf -v "$v" '%d' "$((10#$val))"
     done
-    for v in NOTIFY FORCE FORCE_V6 QUIET TRACE_FALLBACK KILL_SOCKETS KILL_ALL AUTO_SUDOERS; do
+    for v in FORCE FORCE_V6 QUIET TRACE_FALLBACK AUTO_SUDOERS; do
         [[ "${!v}" == "0" || "${!v}" == "1" ]] || die "$v debe ser 0 o 1 (vale '${!v}')"
     done
     ((WARP_MTU >= 1280 && WARP_MTU <= 1500)) || die "WARP_MTU debe estar entre 1280 y 1500 (vale '$WARP_MTU')"
@@ -1511,15 +1489,6 @@ desktop_launch_prefix() {
     return 0
 }
 
-desktop_command_exists() {
-    local cmd="$1"
-    if [[ "$cmd" == */* ]]; then
-        [[ -x "$cmd" ]]
-    else
-        command -v -- "$cmd" >/dev/null 2>&1
-    fi
-}
-
 desktop_flatpak_app_id() {
     local file="$1" line tok i
     line="$(desktop_field "$file" Exec)"
@@ -1711,16 +1680,6 @@ chromium_browser_family_for_desktop() {
         return 1
     fi
     chromium_browser_family_for_command "$cmd"
-}
-
-# Acepta id y, opcionalmente, la ruta del .desktop para clasificar también
-# entradas con nombres no estándar cuyo Exec apunta a un navegador conocido.
-app_browser_family() {
-    chromium_browser_family_for_desktop "$1" "${2:-}"
-}
-
-app_is_chromium_browser() {
-    app_browser_family "$1" "${2:-}" >/dev/null 2>&1
 }
 
 browser_scope_prefix_for_family() {
@@ -2780,39 +2739,6 @@ chrome_choose_state_for_run() {
     return 0
 }
 
-install_plugin() {
-    [[ -d "$OPENCODE_PLUGIN_DIR" ]] || return 0
-    # Respeta que el usuario lo haya desactivado renombrándolo a .disabled.
-    [[ -e "$OPENCODE_PLUGIN_DIR/warp-rotate.ts.disabled" ]] && return 0
-    local self target content
-    self="$(readlink -f "$0")"
-    target="$OPENCODE_PLUGIN_DIR/warp-rotate.ts"
-    content="$(cat <<PLUG
-// Generado por warp-rotate. Al quedar la sesión inactiva, rota solo si el log
-// muestra el error de cuota posterior a la última rotación.
-// Renombra este archivo a warp-rotate.ts.disabled para desactivarlo.
-const BIN = process.env.WARP_ROTATE_BIN ?? ${self@Q}
-let last = 0
-
-export const WarpRotatePlugin = async ({ \$ }) => {
-  return {
-    event: async ({ event }) => {
-      if (event.type !== "session.idle") return
-      const now = Date.now()
-      if (now - last < 60000) return
-      last = now
-      try {
-        await \$\`\${BIN} --quiet --force --if-limited\`.quiet()
-      } catch {}
-    },
-  }
-}
-PLUG
-)"
-    same_content "$target" "$content" && return 0
-    printf '%s\n' "$content" >"$target"
-}
-
 # ------------------------------------------------------------- sudoers
 
 # Escapa un argumento para sudoers (",", ":", "=" y "\\" son especiales).
@@ -3070,27 +2996,6 @@ restart_daemon() {
     wait_service
 }
 
-# Corta las conexiones abiertas para que las apps vuelvan a conectar con la IP
-# nueva (si no, siguen con la sesión vieja).
-kill_client_sockets() {
-    [[ "$KILL_SOCKETS" == "1" ]] || return 0
-    command -v ss >/dev/null 2>&1 || return 0
-    local ports=() p
-    while read -r p; do [[ "$p" =~ ^[0-9]+$ ]] && ports+=("$p"); done \
-        < <(ss -tnp 2>/dev/null | awk '/opencode/ {n = split($4, a, ":"); print a[n]}' | sort -u)
-    if ((${#ports[@]} == 0)); then
-        if [[ "$KILL_ALL" == "1" ]]; then
-            sudo_run ss -K -t state established '( dport = :443 )' >/dev/null 2>&1 || true
-            say "  cortadas las conexiones HTTPS abiertas"
-        fi
-        return 0
-    fi
-    for p in "${ports[@]}"; do
-        sudo_run ss -K -t "( sport = :$p )" >/dev/null 2>&1 || true
-    done
-    say "  cortados ${#ports[@]} sockets de opencode"
-}
-
 # --------------------------------------------------------------- memoria
 
 prefix_of() { cut -d: -f1-4 <<<"${1:-}"; }
@@ -3136,25 +3041,6 @@ cooldown_ok() {
     return 0
 }
 
-# 0 = hay un error de cuota posterior a la última rotación, 1 = no lo hay
-# (o es antiguo), 2 = no hay logs de opencode.
-probe_limited() {
-    local files=() f since
-    for f in "$OPENCODE_LOG_DIR"/*.log; do [[ -f "$f" ]] && files+=("$f"); done
-    ((${#files[@]})) || return 2
-    since="$(date -u -d "@$(last_rotate)" +%Y-%m-%dT%H:%M:%S)"
-    for f in "${files[@]}"; do
-        tail -n 400 "$f" 2>/dev/null | awk -v s="$since" -v pat="$LIMIT_PATTERN" '
-            tolower($0) ~ tolower(pat) {
-                if (match($0, /timestamp=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}/)) {
-                    if (substr($0, RSTART + 10, 19) > s) f = 1
-                } else f = 1
-            }
-            END { exit !f }' && return 0
-    done
-    return 1
-}
-
 # --------------------------------------------------------------- rotación
 
 OLD_EG=""
@@ -3188,7 +3074,6 @@ reconnect_tries() {
                 LAST_EG="$eg"
                 prefix_record "$eg"
                 say "  egress nuevo: $eg"
-                kill_client_sockets
                 return 0
             fi
         else
@@ -3204,7 +3089,6 @@ reconnect_tries() {
     if ((REUSED)) && [[ -n "$LAST_EG" && "$LAST_EG" != "$OLD_EG" ]]; then
         say "  acepto el prefijo reutilizado $LAST_EG"
         prefix_record "$LAST_EG"
-        kill_client_sockets
         return 0
     fi
     return 1
@@ -3486,8 +3370,6 @@ fi
 
 if [[ "$MODE" == "status" ]]; then
     detect_iface
-    probe=0
-    probe_limited || probe=$?
     svc_active=0
     if systemctl is-active --quiet warp-svc 2>/dev/null; then svc=activo; svc_active=1; else svc=parado; fi
     raw_st="$(warp_state)"
@@ -3557,10 +3439,6 @@ if [[ "$MODE" == "status" ]]; then
         if ((cst == 0)); then bypass_active_json=true
         elif ((cst == 1)); then bypass_active_json=false
         fi
-        quota_json="null"
-        if ((probe == 0)); then quota_json=true
-        elif ((probe == 1)); then quota_json=false
-        fi
         mtu_json="null"
         [[ -n "$mtu_raw" ]] && mtu_json="$mtu_raw"
         apps_json=""
@@ -3573,7 +3451,7 @@ if [[ "$MODE" == "status" ]]; then
             [[ -n "$plugins_json" ]] && plugins_json+=","
             plugins_json+="\"$(json_escape "$plugin_entry")\""
         done
-        printf '{"service_active":%s,"warp_state":"%s","warp_connected":%s,"v4_block":"%s","v4_block_active":%s,"watchdog_active":%s,"v6_down":%s,"egress_v4":"%s","egress_v6":"%s","chrome_excluded":%s,"apps_excluded":[%s],"plugins_excluded":[%s],"excluded_count":%d,"any_excluded":%s,"bypass_table":"%s","bypass_table_active":%s,"bypass_enabled":%s,"bypass_active":%s,"bypass_watch_active":%s,"chrome_wrapper_installed":%s,"chrome_pids_outside":%d,"mtu":%s,"quota_limited":%s,"last_rotate":%d,"cooldown_remaining":%d,"last_ok":"%s","last_fail":"%s","history":%s,"fast":%s}\n' \
+        printf '{"service_active":%s,"warp_state":"%s","warp_connected":%s,"v4_block":"%s","v4_block_active":%s,"watchdog_active":%s,"v6_down":%s,"egress_v4":"%s","egress_v6":"%s","chrome_excluded":%s,"apps_excluded":[%s],"plugins_excluded":[%s],"excluded_count":%d,"any_excluded":%s,"bypass_table":"%s","bypass_table_active":%s,"bypass_enabled":%s,"bypass_active":%s,"bypass_watch_active":%s,"chrome_wrapper_installed":%s,"chrome_pids_outside":%d,"mtu":%s,"last_rotate":%d,"cooldown_remaining":%d,"last_ok":"%s","last_fail":"%s","history":%s,"fast":%s}\n' \
             "$(json_bool "$svc_active")" "$(json_escape "$raw_st")" \
             "$( [[ "$raw_st" == "connected" ]] && echo true || echo false )" \
             "$(json_escape "$blq")" "$block_active_json" "$(json_bool "$wd_active")" \
@@ -3582,7 +3460,7 @@ if [[ "$MODE" == "status" ]]; then
             "$(json_bool "$chrome_excluded")" "$apps_json" "$plugins_json" "$((apps_count + chrome_excluded + plugins_count))" "$(json_bool "$any_excluded")" \
             "$(json_escape "$ctab")" "$bypass_active_json" "$(json_bool "$cunit_enabled")" \
             "$(json_bool "$cunit_active")" "$(json_bool "$cwatch_active")" \
-            "$(json_bool "$cwrap_installed")" "$ch_out" "$mtu_json" "$quota_json" \
+            "$(json_bool "$cwrap_installed")" "$ch_out" "$mtu_json" \
             "$last_epoch" "$cooldown_left" "$(json_escape "$last_ok_line")" \
             "$(json_escape "$last_fail_line")" "$history_json" "$(json_bool "$FAST")"
         exit 0
@@ -3598,11 +3476,6 @@ if [[ "$MODE" == "status" ]]; then
     say "mtu:          $(cat "/sys/class/net/$WARP_IF/mtu" 2>/dev/null || echo "?")"
     say "egress v6:    ${eg6:-ninguno}"
     say "egress v4:    ${eg4:-ninguno}"
-    case "$probe" in
-        0) say "cuota:        límite detectado después de la última rotación" ;;
-        1) say "cuota:        sin límite pendiente" ;;
-        *) say "cuota:        sin logs de opencode" ;;
-    esac
     say "última ok:    $last_ok_line"
     say "último fallo: $last_fail_line"
     exit 0
@@ -3759,15 +3632,6 @@ if ((CHROME_TOGGLE_ONLY)); then
     fi
     exit 0
 fi
-if ((IF_LIMITED)); then
-    lim=0
-    probe_limited || lim=$?
-    if ((lim != 0)); then
-        say "sin límite de cuota pendiente; no roto"
-        exit 0
-    fi
-    say "el log muestra el límite de cuota"
-fi
 cooldown_ok || exit 0
 
 check_rule
@@ -3777,7 +3641,6 @@ apply_chrome_state "$CHROME_WANT" || die "no pude aplicar el estado de exclusió
 ensure_service
 ensure_registration
 w mode warp >/dev/null 2>&1 || true
-install_plugin || true
 
 if [[ -f "$MARKER" ]]; then
     say "recuperando una rotación interrumpida..."
@@ -3799,12 +3662,12 @@ else
     remove_policy
 fi
 
-if ((!IF_LIMITED)) && probe_limited; then say "el log muestra el límite de cuota"; fi
-
 if rotate; then
+    now="$(date +%s)"
+    printf '%s\n' "$now" >"$LAST_FILE" 2>/dev/null || true
+    printf 'ok\t%s\n' "$now" >"$RESULT_FILE" 2>/dev/null || true
     rm -f "$MARKER"
     MARKER_DIRTY=0
-    date +%s >"$LAST_FILE" 2>/dev/null || true
     log_event "ok nivel=$LEVEL" "eg=$OLD_EG->$LAST_EG"
     say "rotado (nivel $LEVEL): $OLD_EG -> $LAST_EG"
     if [[ -n "$POST_ROTATE_CMD" ]]; then
@@ -3814,8 +3677,8 @@ if rotate; then
     exit 0
 fi
 
+printf 'fail\t%s\n' "$(date +%s)" >"$RESULT_FILE" 2>/dev/null || true
 log_event "fail" "eg=$OLD_EG"
-notify_failure "no se pudo rotar; mira: $HISTORY"
 say "no se pudo rotar; mira: $HISTORY"
 finish_rule
 exit 1
