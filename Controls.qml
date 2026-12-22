@@ -13,7 +13,7 @@ Item {
   property var backend: null
   property string filterText: ""
   property bool historyExpanded: false
-  property bool networkExpanded: true
+  property bool networkExpanded: false
   property bool copiedEgress: false
   property int selectedIndex: 0
   property string selectedId: ""
@@ -150,7 +150,7 @@ Item {
     root.selectedIndex = 0
     root.selectedId = ""
     root.historyExpanded = false
-    root.networkExpanded = true
+    root.networkExpanded = false
     root.copiedEgress = false
     filterInput.text = ""
   }
