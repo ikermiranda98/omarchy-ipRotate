@@ -399,7 +399,6 @@ Item {
         BorderSurface {
           id: networkToggle
           anchors.left: parent.left
-          anchors.leftMargin: -Style.space(8)
           anchors.verticalCenter: parent.verticalCenter
           width: networkRow.implicitWidth + Style.space(16)
           height: Style.space(32)
@@ -833,7 +832,6 @@ Item {
           spacing: Style.space(10)
 
           Text {
-            leftPadding: Style.space(1)
             textFormat: Text.PlainText
             text: strings.t("apps.sectionTitle")
             color: root.muted
