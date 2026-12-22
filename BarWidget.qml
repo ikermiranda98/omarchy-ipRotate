@@ -73,10 +73,12 @@ BarWidget {
   readonly property bool disconnected: statusLoaded && !connected
   readonly property int orbitDuration: 2800
   readonly property bool ringVisible: disconnected && !crashActive && ringErase < 1
-  // Parked satellite dot: stays on the last impact point until the next crash.
-  readonly property bool parkedDotVisible: hasImpactPoint && canAnimate
-    && (!statusLoaded || connected)
+  // Parked satellite dot: always marks the connected state. It stays on the
+  // last impact point after a rotation, or on a fixed land spot before the
+  // first crash so a freshly started shell never shows a bare planet.
+  readonly property bool parkedDotVisible: (!statusLoaded || connected)
     && !(crashActive && crashOutcome === "crash")
+  readonly property var defaultParkedSpot: [0.0, 0.37]
   readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property color planetColor: barForeground
   readonly property color urgentColor: bar ? bar.urgent : Commons.Color.urgent
@@ -320,7 +322,7 @@ BarWidget {
   // Blink the parked dot on a 1.5 s cycle: full brightness at phase 0 so it
   // takes over seamlessly from the crash dot, dimming and returning.
   NumberAnimation on dotPhase {
-    running: root.parkedDotVisible
+    running: root.parkedDotVisible && root.canAnimate
     from: 0
     to: 1
     duration: Style.duration(1500)
@@ -811,13 +813,19 @@ BarWidget {
       id: parkedDot
       readonly property real pulse: (1 + Math.cos(root.dotPhase * Math.PI * 2)) / 2
       readonly property real dotSize: Math.max(2, Style.space(1.5))
+      readonly property real centerX: root.hasImpactPoint
+        ? root.impactPointX
+        : rotatingVisual.width / 2 + root.defaultParkedSpot[0] * root.planetRadius
+      readonly property real centerY: root.hasImpactPoint
+        ? root.impactPointY
+        : rotatingVisual.height / 2 + root.defaultParkedSpot[1] * root.planetRadius
       visible: root.parkedDotVisible
       width: dotSize * 5
       height: width
-      x: root.impactPointX - width / 2
-      y: root.impactPointY - height / 2
+      x: centerX - width / 2
+      y: centerY - height / 2
       z: 5
-      opacity: 0.15 + 0.85 * pulse
+      opacity: root.canAnimate ? 0.15 + 0.85 * pulse : 0.85
 
       // Unmasked radial halo keeps the glow perfectly centred on the dot,
       // even where the planet glyph has cut-outs.

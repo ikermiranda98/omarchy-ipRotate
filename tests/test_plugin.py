@@ -54,6 +54,14 @@ class LayoutTests(unittest.TestCase):
         self.assertNotIn("faultSpots", qml)
         self.assertNotIn("faultBlinkTimer", qml)
 
+    def test_connected_state_always_shows_the_green_parked_dot(self):
+        qml = (ROOT / "BarWidget.qml").read_text(encoding="utf-8")
+        self.assertIn("defaultParkedSpot", qml)
+        self.assertIn("readonly property bool parkedDotVisible: (!statusLoaded || connected)", qml)
+        self.assertIn("root.hasImpactPoint\n        ? root.impactPointX", qml)
+        self.assertIn("root.defaultParkedSpot[0] * root.planetRadius", qml)
+        self.assertIn("root.defaultParkedSpot[1] * root.planetRadius", qml)
+
     def test_launcher_entry_opens_the_widget(self):
         entry = (ROOT / "packaging" / "omarchy-iprotate.desktop").read_text(encoding="utf-8")
         self.assertIn("Name=ipRotate", entry)

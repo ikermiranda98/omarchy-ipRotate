@@ -23,13 +23,15 @@ Python helper.
   starts, the satellite erases that ring behind its path until it is gone at
   the end of the first revolution. Satellite animations use only two colour
   families: green for a
-  working connection and red for a failure. While ipRotate is working, a green
-  satellite orbits the planet; a successful rotation crashes onto one of the
-  planet's landmasses, lands a compact green patch over a quarter of the
-  planet at the hit point and leaves the satellite's green dot parked on that
-  exact spot, blinking every 1.5 s as a permanent mark. A failed rotation
-  ejects a red fire trail and leaves the previous mark untouched. The bar
-  icon shows no hover tooltip.
+  working connection and red for a failure. While connected, a green dot is
+  always parked on one of the planet's landmasses (the last impact point after
+  a rotation, or a fixed land spot after a fresh start) and blinks every
+  1.5 s. While ipRotate is working, a green satellite orbits the planet; a
+  successful rotation crashes onto one of the planet's landmasses, lands a
+  compact green patch over a quarter of the planet at the hit point and moves
+  the parked green dot to that exact spot. A failed rotation ejects a red fire
+  trail and leaves the previous mark untouched, and the disconnected red ring
+  returns complete. The bar icon shows no hover tooltip.
 - **Minimal accordion panel (360 px, scrollable).** The top bar pairs the
   **Network** toggle directly with the centred Rotate IP and Turn off
   buttons, with no logo, title or label. Thin separators divide the
