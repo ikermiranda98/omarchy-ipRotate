@@ -17,9 +17,13 @@ Python helper.
 ## What works
 
 - **Bar entry with planet icon.** The planet keeps the bar's normal
-  foreground colour while connected and the urgent colour while disconnected.
-  Satellite animations use only two colour families: green for a working
-  connection and red for a failure. While ipRotate is working, a green
+  foreground colour in every state. While disconnected, a thin urgent-coloured
+  ring follows the satellite's exact orbit (same radii and tilt) and breathes
+  gently instead of turning the whole globe red or slashing it. When a rotation
+  starts, the satellite erases that ring behind its path until it is gone at
+  the end of the first revolution. Satellite animations use only two colour
+  families: green for a
+  working connection and red for a failure. While ipRotate is working, a green
   satellite orbits the planet; a successful rotation crashes onto one of the
   planet's landmasses, lands a compact green patch over a quarter of the
   planet at the hit point and leaves the satellite's green dot parked on that
@@ -364,9 +368,9 @@ desktop-entry validation on every push to `main` and on pull requests.
 
 ## Troubleshooting
 
-- **Bar icon is red/urgent:** WARP is disconnected or its service is stopped.
-  Open the panel and press Rotate IP to connect and rotate, or check
-  `warp-cli --accept-tos status`.
+- **Bar icon shows a red ring around the planet:** WARP is disconnected or its
+  service is stopped. Open the panel and press Rotate IP to connect and rotate,
+  or check `warp-cli --accept-tos status`.
 - **No ipRotate entry in the app launcher:** run
   `~/.config/omarchy/plugins/omarchy-iprotate/install.sh`. The entry is only a
   shortcut; the widget itself loads with the shell at login.

@@ -63,26 +63,31 @@ BarWidget {
   readonly property bool statusLoaded: backend ? !!backend.statusLoaded : false
   readonly property bool connected: status.warp_connected === true
   readonly property bool serviceActive: status.service_active === true
-  readonly property string barGlyph: (!statusLoaded || connected) ? "󰇧" : "󰇨"
+  readonly property string barGlyph: "󰇧"
   readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || ((Quickshell.env("HOME") || "") + "/.local/state")
   readonly property bool rotating: markerPresent
     || (backend && (backend.rotating || (backend.busy && backend.busyAction === "rotate")))
   readonly property bool canAnimate: visible && !underFullscreen && !Style.reduceMotion
     && (!bar || (!bar.barHidden && !bar.sessionLocked))
   readonly property bool spinActive: rotating && !crashActive && canAnimate
+  readonly property bool disconnected: statusLoaded && !connected
+  readonly property int orbitDuration: 2800
+  readonly property bool ringVisible: disconnected && !crashActive && ringErase < 1
   // Parked satellite dot: stays on the last impact point until the next crash.
   readonly property bool parkedDotVisible: hasImpactPoint && canAnimate
+    && (!statusLoaded || connected)
     && !(crashActive && crashOutcome === "crash")
   readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
-  readonly property color planetColor: (statusLoaded && !connected)
-    ? (bar ? bar.urgent : Commons.Color.urgent)
-    : barForeground
+  readonly property color planetColor: barForeground
+  readonly property color urgentColor: bar ? bar.urgent : Commons.Color.urgent
   readonly property color impactColor: "#32e874"
   readonly property color impactDeepColor: "#10a146"
   readonly property color satelliteColor: Qt.lighter(root.impactColor, 1.12)
   readonly property color fireColor: "#ff453a"
   readonly property color fireDeepColor: "#c91818"
   readonly property color fireHotColor: "#ff8c82"
+  property real ringBreath: 0
+  property real ringErase: 0
   // Steeper viewing angle than edge-on so the far half of the diagonal orbit
   // passes behind the planet instead of showing the full ring.
   readonly property real planetRadius: Math.max(3, Style.bar.iconSize / 2)
@@ -93,6 +98,15 @@ BarWidget {
   // Start (and loop) with the satellite hidden behind the planet so it
   // emerges from the far limb instead of popping into view.
   readonly property real orbitStartAngle: 280
+  // Remaining disconnected ring as the satellite erases it behind its path
+  // during the first revolution. The sweep runs from the satellite's current
+  // angle forward to orbitStartAngle + 360, split at the front/back horizon.
+  readonly property real ringArcStart: orbitStartAngle + 360 * ringErase
+  readonly property real ringFrontStart: Math.max(ringArcStart, 360)
+  readonly property real ringFrontSweep: Math.max(0, 540 - ringFrontStart)
+  readonly property real ringBack1Sweep: Math.max(0, 360 - ringArcStart)
+  readonly property real ringBack2Start: Math.max(ringArcStart, 540)
+  readonly property real ringBack2Sweep: Math.max(0, 640 - ringBack2Start)
   readonly property bool dotOnFront: Math.sin(orbitAngle * Math.PI / 180) >= 0
   readonly property bool crashIsBehind: crashStartsBehind
     && (crashOutcome === "miss" || crashProgress < crashEmergeAt)
@@ -279,9 +293,28 @@ BarWidget {
     running: root.spinActive
     from: root.orbitStartAngle
     to: root.orbitStartAngle + 360
-    duration: Style.duration(2800)
+    duration: Style.duration(root.orbitDuration)
     loops: Animation.Infinite
     easing.type: Easing.Linear
+  }
+
+  // The disconnected ring is erased behind the satellite during its first
+  // revolution. It starts and ends in lockstep with orbitAngle.
+  NumberAnimation {
+    id: ringEraseAnimation
+    target: root
+    property: "ringErase"
+    from: 0
+    to: 1
+    duration: Style.duration(root.orbitDuration)
+    running: root.spinActive
+    loops: 1
+    easing.type: Easing.Linear
+  }
+
+  onSpinActiveChanged: {
+    if (!spinActive)
+      root.ringErase = 0
   }
 
   // Blink the parked dot on a 1.5 s cycle: full brightness at phase 0 so it
@@ -293,6 +326,31 @@ BarWidget {
     duration: Style.duration(1500)
     loops: Animation.Infinite
     easing.type: Easing.Linear
+  }
+
+  // Disconnected WARP: a thin urgent-coloured ring around the untouched
+  // planet breathes slowly. It holds a steady, visible outline when motion is
+  // reduced or the bar is hidden.
+  SequentialAnimation {
+    id: ringBreathAnimation
+    running: root.ringVisible && root.canAnimate
+    loops: Animation.Infinite
+    NumberAnimation {
+      target: root
+      property: "ringBreath"
+      from: 0
+      to: 1
+      duration: Style.duration(1400)
+      easing.type: Easing.InOutSine
+    }
+    NumberAnimation {
+      target: root
+      property: "ringBreath"
+      from: 1
+      to: 0
+      duration: Style.duration(1400)
+      easing.type: Easing.InOutSine
+    }
   }
 
   NumberAnimation {
@@ -482,6 +540,88 @@ BarWidget {
               startAngle: 0
               sweepAngle: 360
             }
+          }
+        }
+      }
+
+    }
+
+    // Disconnected marker: a thin urgent-coloured ring drawn along the exact
+    // satellite orbit (same radii, tilt and angle). It is split into the near
+    // and far halves so it layers around the planet like the satellite does.
+    // The glyph stays untouched in the normal foreground colour and the ring
+    // breathes gently; when a rotation starts, the satellite eats the ring
+    // behind its path until none remains at the end of the first revolution.
+    Item {
+      id: disconnectedOrbitBack
+      anchors.centerIn: parent
+      width: root.orbitSize
+      height: root.orbitSize
+      rotation: root.orbitTilt
+      transformOrigin: Item.Center
+      z: 1
+      visible: root.ringVisible
+      opacity: root.canAnimate ? 0.35 + 0.6 * root.ringBreath : 0.85
+
+      Shape {
+        anchors.fill: parent
+        antialiasing: true
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+          fillColor: "transparent"
+          strokeColor: root.ringBack1Sweep > 0.05 ? root.urgentColor : "transparent"
+          strokeWidth: Math.max(1, Style.spaceReal(1.1))
+          PathAngleArc {
+            centerX: disconnectedOrbitBack.width / 2
+            centerY: disconnectedOrbitBack.height / 2
+            radiusX: root.orbitRx
+            radiusY: root.orbitRy
+            startAngle: root.ringArcStart
+            sweepAngle: root.ringBack1Sweep
+          }
+        }
+        ShapePath {
+          fillColor: "transparent"
+          strokeColor: root.ringBack2Sweep > 0.05 ? root.urgentColor : "transparent"
+          strokeWidth: Math.max(1, Style.spaceReal(1.1))
+          PathAngleArc {
+            centerX: disconnectedOrbitBack.width / 2
+            centerY: disconnectedOrbitBack.height / 2
+            radiusX: root.orbitRx
+            radiusY: root.orbitRy
+            startAngle: root.ringBack2Start
+            sweepAngle: root.ringBack2Sweep
+          }
+        }
+      }
+    }
+
+    Item {
+      id: disconnectedOrbitFront
+      anchors.centerIn: parent
+      width: root.orbitSize
+      height: root.orbitSize
+      rotation: root.orbitTilt
+      transformOrigin: Item.Center
+      z: 4
+      visible: root.ringVisible
+      opacity: root.canAnimate ? 0.35 + 0.6 * root.ringBreath : 0.85
+
+      Shape {
+        anchors.fill: parent
+        antialiasing: true
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+          fillColor: "transparent"
+          strokeColor: root.ringFrontSweep > 0.05 ? root.urgentColor : "transparent"
+          strokeWidth: Math.max(1, Style.spaceReal(1.1))
+          PathAngleArc {
+            centerX: disconnectedOrbitFront.width / 2
+            centerY: disconnectedOrbitFront.height / 2
+            radiusX: root.orbitRx
+            radiusY: root.orbitRy
+            startAngle: root.ringFrontStart
+            sweepAngle: root.ringFrontSweep
           }
         }
       }

@@ -38,6 +38,22 @@ class LayoutTests(unittest.TestCase):
         for path in ("helper/rotate_helper.py", "helper/omarchy-iprotate.sh", "install.sh"):
             self.assertTrue((ROOT / path).stat().st_mode & 0o111, path)
 
+    def test_disconnected_icon_uses_a_breathing_ring_around_the_planet(self):
+        qml = (ROOT / "BarWidget.qml").read_text(encoding="utf-8")
+        self.assertNotIn('"󰇨"', qml)
+        self.assertIn('readonly property string barGlyph: "󰇧"', qml)
+        self.assertIn("readonly property color planetColor: barForeground", qml)
+        self.assertIn("ringVisible", qml)
+        self.assertIn("ringBreathAnimation", qml)
+        self.assertIn("ringEraseAnimation", qml)
+        self.assertIn("ringArcStart", qml)
+        self.assertIn("disconnectedOrbitFront", qml)
+        self.assertIn("disconnectedOrbitBack", qml)
+        self.assertIn("radiusX: root.orbitRx", qml)
+        self.assertIn("radiusY: root.orbitRy", qml)
+        self.assertNotIn("faultSpots", qml)
+        self.assertNotIn("faultBlinkTimer", qml)
+
     def test_launcher_entry_opens_the_widget(self):
         entry = (ROOT / "packaging" / "omarchy-iprotate.desktop").read_text(encoding="utf-8")
         self.assertIn("Name=ipRotate", entry)
