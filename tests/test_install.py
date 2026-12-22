@@ -1,5 +1,6 @@
 import os
 import pathlib
+import pty
 import subprocess
 import tempfile
 import unittest
@@ -41,7 +42,8 @@ esac
 
 class InstallTests(unittest.TestCase):
     def run_installer(
-        self, temp: pathlib.Path, args=(), extra_env=None
+        self, temp: pathlib.Path, args=(), extra_env=None, *,
+        attach_tty=False, new_session=False,
     ) -> subprocess.CompletedProcess:
         home = temp / "home"
         stub = temp / "stub" / "omarchy"
@@ -65,18 +67,50 @@ class InstallTests(unittest.TestCase):
         })
         if extra_env:
             env.update(extra_env)
-        result = subprocess.run(
-            ["bash", str(ROOT / "install.sh"), *args],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        pty_fds = None
+        stdin = None
+        if attach_tty:
+            master_fd, slave_fd = pty.openpty()
+            pty_fds = (master_fd, slave_fd)
+            stdin = slave_fd
+        try:
+            result = subprocess.run(
+                ["bash", str(ROOT / "install.sh"), *args],
+                env=env,
+                stdin=stdin,
+                capture_output=True,
+                text=True,
+                check=False,
+                start_new_session=new_session,
+            )
+        finally:
+            if pty_fds:
+                for fd in pty_fds:
+                    os.close(fd)
         self.assertEqual(
             result.returncode, 0,
             f"install.sh {args} failed:\\n{result.stderr}{result.stdout}",
         )
         return result
+
+    def make_fake_repo(self, temp: pathlib.Path, script: str) -> pathlib.Path:
+        repo = temp / "fake-repo"
+        (repo / "packaging").mkdir(parents=True)
+        (repo / "helper").mkdir()
+        (repo / "manifest.json").write_text(
+            '{"id":"omarchy-iprotate","version":"test"}\n', encoding="utf-8"
+        )
+        (repo / "packaging" / "omarchy-iprotate.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=ipRotate\n",
+            encoding="utf-8",
+        )
+        (repo / "packaging" / "omarchy-iprotate.svg").write_text(
+            "<svg xmlns='http://www.w3.org/2000/svg'/>\n", encoding="utf-8"
+        )
+        helper = repo / "helper" / "omarchy-iprotate.sh"
+        helper.write_text(script, encoding="utf-8")
+        helper.chmod(0o755)
+        return repo
 
     def replace_helper_with_recorder(self, temp: pathlib.Path) -> pathlib.Path:
         helper = temp / "config" / "omarchy" / "plugins" / "omarchy-iprotate" / "helper" / "omarchy-iprotate.sh"
@@ -134,6 +168,48 @@ class InstallTests(unittest.TestCase):
             self.run_installer(temp, ["--purge", "--yes"])
             self.assertEqual(marker.read_text(encoding="utf-8").strip(), "--cleanup")
             self.assertFalse(state.exists())
+
+    def test_fresh_install_runs_setup_automatically_with_a_terminal(self):
+        with tempfile.TemporaryDirectory() as raw:
+            temp = pathlib.Path(raw)
+            marker = temp / "setup-called"
+            repo = self.make_fake_repo(
+                temp,
+                "#!/usr/bin/env bash\n"
+                f"printf '%s\\n' \"$*\" >> {str(marker)!r}\n"
+                "echo 'setup recorder ran'\n",
+            )
+            result = self.run_installer(
+                temp,
+                extra_env={
+                    "REPO_SRC": str(repo),
+                    "IPROTATE_NO_SETUP": "0",
+                },
+                attach_tty=True,
+            )
+            self.assertEqual(marker.read_text(encoding="utf-8").strip(), "--setup")
+            self.assertIn("System integration ready", result.stdout)
+
+    def test_fresh_install_without_terminal_gives_manual_setup_command(self):
+        with tempfile.TemporaryDirectory() as raw:
+            temp = pathlib.Path(raw)
+            marker = temp / "setup-called"
+            repo = self.make_fake_repo(
+                temp,
+                "#!/usr/bin/env bash\n"
+                f"printf '%s\\n' \"$*\" >> {str(marker)!r}\n",
+            )
+            result = self.run_installer(
+                temp,
+                extra_env={
+                    "REPO_SRC": str(repo),
+                    "IPROTATE_NO_SETUP": "0",
+                },
+                new_session=True,
+            )
+            self.assertFalse(marker.exists())
+            self.assertIn("No terminal available", result.stdout)
+            self.assertIn("--setup", result.stdout)
 
     def test_update_failure_keeps_installed_copy_with_clear_message(self):
         with tempfile.TemporaryDirectory() as raw:
