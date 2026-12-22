@@ -5,7 +5,7 @@
   "details.blockOff": "Inactive",
   "details.blockUnknown": "Unknown",
   "egress.none": "No data",
-  "action.newIp": "New IP",
+  "action.rotate": "New IP",
   "action.on": "Turn on",
   "action.off": "Turn off",
   "apps.searchPlaceholder": "Search apps to exclude…",

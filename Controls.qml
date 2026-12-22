@@ -460,7 +460,7 @@ Item {
 
             TopSegment {
               visible: !root.hasStatus || root.powerOn
-              label: strings.t("action.newIp")
+              label: strings.t("action.rotate")
               leadingIcon: "󰁪"
               tone: root.accent
               enabled: !root.busy && root.scriptAvailable
