@@ -62,6 +62,16 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("root.defaultParkedSpot[0] * root.planetRadius", qml)
         self.assertIn("root.defaultParkedSpot[1] * root.planetRadius", qml)
 
+    def test_turn_off_animates_dot_back_to_orbit_and_draws_ring(self):
+        qml = (ROOT / "BarWidget.qml").read_text(encoding="utf-8")
+        self.assertIn("turnOffReturnAnimation", qml)
+        self.assertIn("turnOffLapAnimation", qml)
+        self.assertIn("startTurnOffAnimation", qml)
+        self.assertIn("turnOffReturnPoint", qml)
+        self.assertIn("drawFront2Sweep", qml)
+        self.assertIn("turnOffDotColor", qml)
+        self.assertIn('busyAction !== "off"', qml)
+
     def test_launcher_entry_opens_the_widget(self):
         entry = (ROOT / "packaging" / "omarchy-iprotate.desktop").read_text(encoding="utf-8")
         self.assertIn("Name=ipRotate", entry)

@@ -72,11 +72,13 @@ BarWidget {
   readonly property bool spinActive: rotating && !crashActive && canAnimate
   readonly property bool disconnected: statusLoaded && !connected
   readonly property int orbitDuration: 2800
-  readonly property bool ringVisible: disconnected && !crashActive && ringErase < 1
+  readonly property bool ringVisible: turnOffActive
+    || (disconnected && !crashActive && ringErase < 1)
   // Parked satellite dot: always marks the connected state. It stays on the
   // last impact point after a rotation, or on a fixed land spot before the
   // first crash so a freshly started shell never shows a bare planet.
   readonly property bool parkedDotVisible: (!statusLoaded || connected)
+    && !turnOffActive
     && !(crashActive && crashOutcome === "crash")
   readonly property var defaultParkedSpot: [0.0, 0.37]
   readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
@@ -88,8 +90,21 @@ BarWidget {
   readonly property color fireColor: "#ff453a"
   readonly property color fireDeepColor: "#c91818"
   readonly property color fireHotColor: "#ff8c82"
+  readonly property color turnOffDotColor: Util.mix(root.satelliteColor,
+    root.urgentColor, Math.min(1, root.turnOffReturn))
+  readonly property color turnOffDotDeepColor: Util.mix(root.impactDeepColor,
+    root.fireDeepColor, Math.min(1, root.turnOffReturn))
   property real ringBreath: 0
   property real ringErase: 0
+  property bool turnOffActive: false
+  property real turnOffReturn: 0
+  property real turnOffLap: 0
+  property real turnOffStartX: 0
+  property real turnOffStartY: 0
+  property real turnOffControlX: 0
+  property real turnOffControlY: 0
+  property real turnOffTargetX: 0
+  property real turnOffTargetY: 0
   // Steeper viewing angle than edge-on so the far half of the diagonal orbit
   // passes behind the planet instead of showing the full ring.
   readonly property real planetRadius: Math.max(3, Style.bar.iconSize / 2)
@@ -109,6 +124,22 @@ BarWidget {
   readonly property real ringBack1Sweep: Math.max(0, 360 - ringArcStart)
   readonly property real ringBack2Start: Math.max(ringArcStart, 540)
   readonly property real ringBack2Sweep: Math.max(0, 640 - ringBack2Start)
+  // Turn-off transition: the parked dot first flies back to the orbit while
+  // shifting from green to red, then completes one revolution leaving the red
+  // ring behind it. The ring grows from turnOffStartAngle up to +360 degrees.
+  readonly property real turnOffStartAngle: 90
+  readonly property real turnOffSweep: 360 * Math.max(0, Math.min(1, turnOffLap))
+  readonly property real drawFront1Start: turnOffActive ? turnOffStartAngle : ringFrontStart
+  readonly property real drawFront1Sweep: turnOffActive
+    ? Math.min(turnOffSweep, 180 - turnOffStartAngle) : ringFrontSweep
+  readonly property real drawFront2Start: 360
+  readonly property real drawFront2Sweep: turnOffActive
+    ? Math.max(0, Math.min(turnOffSweep - 270, 90)) : 0
+  readonly property real drawBack1Start: turnOffActive ? 180 : ringArcStart
+  readonly property real drawBack1Sweep: turnOffActive
+    ? Math.max(0, Math.min(turnOffSweep - 90, 180)) : ringBack1Sweep
+  readonly property real drawBack2Start: turnOffActive ? 540 : ringBack2Start
+  readonly property real drawBack2Sweep: turnOffActive ? 0 : ringBack2Sweep
   readonly property bool dotOnFront: Math.sin(orbitAngle * Math.PI / 180) >= 0
   readonly property bool crashIsBehind: crashStartsBehind
     && (crashOutcome === "miss" || crashProgress < crashEmergeAt)
@@ -161,9 +192,75 @@ BarWidget {
     return 1
   }
 
+  function parkedPoint() {
+    if (hasImpactPoint)
+      return { x: impactPointX, y: impactPointY }
+    return {
+      x: rotatingVisual.width / 2 + defaultParkedSpot[0] * planetRadius,
+      y: rotatingVisual.height / 2 + defaultParkedSpot[1] * planetRadius
+    }
+  }
+
+  function turnOffReturnPoint(progress) {
+    var t = Math.max(0, Math.min(1, progress))
+    var u = 1 - t
+    return {
+      x: u * u * turnOffStartX + 2 * u * t * turnOffControlX + t * t * turnOffTargetX,
+      y: u * u * turnOffStartY + 2 * u * t * turnOffControlY + t * t * turnOffTargetY
+    }
+  }
+
+  function maybeStartTurnOff() {
+    if (!backend || !backend.busy || backend.busyAction !== "off")
+      return
+    if (turnOffActive || !connected || !canAnimate || crashActive)
+      return
+    startTurnOffAnimation()
+  }
+
+  function startTurnOffAnimation() {
+    var start = parkedPoint()
+    var target = orbitPoint(turnOffStartAngle)
+    var cx = rotatingVisual.width / 2
+    var cy = rotatingVisual.height / 2
+    var midX = (start.x + target.x) / 2
+    var midY = (start.y + target.y) / 2
+    var dx = midX - cx
+    var dy = midY - cy
+    var dist = Math.sqrt(dx * dx + dy * dy) || 1
+    var lift = planetRadius * 0.55
+    turnOffStartX = start.x
+    turnOffStartY = start.y
+    turnOffTargetX = target.x
+    turnOffTargetY = target.y
+    turnOffControlX = midX + dx / dist * lift
+    turnOffControlY = midY + dy / dist * lift
+    ringErase = 0
+    turnOffReturn = 0
+    turnOffLap = 0
+    turnOffActive = true
+    turnOffReturnAnimation.restart()
+  }
+
+  function cancelTurnOffAnimation() {
+    turnOffReturnAnimation.stop()
+    turnOffLapAnimation.stop()
+    turnOffActive = false
+    turnOffReturn = 0
+    turnOffLap = 0
+  }
+
+  function finishTurnOffAnimation() {
+    turnOffActive = false
+    turnOffReturn = 0
+    turnOffLap = 0
+  }
+
   function triggerCrash() {
     if (!canAnimate || crashActive)
       return
+    if (turnOffActive)
+      cancelTurnOffAnimation()
     var start = orbitPoint(orbitAngle)
     var cx = rotatingVisual.width / 2
     var cy = rotatingVisual.height / 2
@@ -203,6 +300,8 @@ BarWidget {
   function triggerMiss() {
     if (!canAnimate || crashActive)
       return
+    if (turnOffActive)
+      cancelTurnOffAnimation()
     var start = orbitPoint(orbitAngle)
     var cx = rotatingVisual.width / 2
     var cy = rotatingVisual.height / 2
@@ -319,6 +418,40 @@ BarWidget {
       root.ringErase = 0
   }
 
+  // Turn off: the parked dot flies back to the orbit while shifting from green
+  // to red, then makes one revolution drawing the red ring behind it.
+  NumberAnimation {
+    id: turnOffReturnAnimation
+    target: root
+    property: "turnOffReturn"
+    from: 0
+    to: 1
+    duration: Style.duration(1100)
+    easing.type: Easing.InOutCubic
+    onFinished: turnOffLapAnimation.restart()
+  }
+
+  NumberAnimation {
+    id: turnOffLapAnimation
+    target: root
+    property: "turnOffLap"
+    from: 0
+    to: 1
+    duration: Style.duration(root.orbitDuration)
+    easing.type: Easing.Linear
+    onFinished: root.finishTurnOffAnimation()
+  }
+
+  onRotatingChanged: {
+    if (rotating && turnOffActive)
+      root.cancelTurnOffAnimation()
+  }
+
+  onConnectedChanged: {
+    if (connected && turnOffActive)
+      root.cancelTurnOffAnimation()
+  }
+
   // Blink the parked dot on a 1.5 s cycle: full brightness at phase 0 so it
   // takes over seamlessly from the crash dot, dimming and returning.
   NumberAnimation on dotPhase {
@@ -406,6 +539,8 @@ BarWidget {
       else
         root.triggerMiss()
     }
+    function onBusyChanged() { root.maybeStartTurnOff() }
+    function onBusyActionChanged() { root.maybeStartTurnOff() }
   }
 
   Timer {
@@ -571,28 +706,28 @@ BarWidget {
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
           fillColor: "transparent"
-          strokeColor: root.ringBack1Sweep > 0.05 ? root.urgentColor : "transparent"
+          strokeColor: root.drawBack1Sweep > 0.05 ? root.urgentColor : "transparent"
           strokeWidth: Math.max(1, Style.spaceReal(1.1))
           PathAngleArc {
             centerX: disconnectedOrbitBack.width / 2
             centerY: disconnectedOrbitBack.height / 2
             radiusX: root.orbitRx
             radiusY: root.orbitRy
-            startAngle: root.ringArcStart
-            sweepAngle: root.ringBack1Sweep
+            startAngle: root.drawBack1Start
+            sweepAngle: root.drawBack1Sweep
           }
         }
         ShapePath {
           fillColor: "transparent"
-          strokeColor: root.ringBack2Sweep > 0.05 ? root.urgentColor : "transparent"
+          strokeColor: root.drawBack2Sweep > 0.05 ? root.urgentColor : "transparent"
           strokeWidth: Math.max(1, Style.spaceReal(1.1))
           PathAngleArc {
             centerX: disconnectedOrbitBack.width / 2
             centerY: disconnectedOrbitBack.height / 2
             radiusX: root.orbitRx
             radiusY: root.orbitRy
-            startAngle: root.ringBack2Start
-            sweepAngle: root.ringBack2Sweep
+            startAngle: root.drawBack2Start
+            sweepAngle: root.drawBack2Sweep
           }
         }
       }
@@ -615,15 +750,28 @@ BarWidget {
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
           fillColor: "transparent"
-          strokeColor: root.ringFrontSweep > 0.05 ? root.urgentColor : "transparent"
+          strokeColor: root.drawFront1Sweep > 0.05 ? root.urgentColor : "transparent"
           strokeWidth: Math.max(1, Style.spaceReal(1.1))
           PathAngleArc {
             centerX: disconnectedOrbitFront.width / 2
             centerY: disconnectedOrbitFront.height / 2
             radiusX: root.orbitRx
             radiusY: root.orbitRy
-            startAngle: root.ringFrontStart
-            sweepAngle: root.ringFrontSweep
+            startAngle: root.drawFront1Start
+            sweepAngle: root.drawFront1Sweep
+          }
+        }
+        ShapePath {
+          fillColor: "transparent"
+          strokeColor: root.drawFront2Sweep > 0.05 ? root.urgentColor : "transparent"
+          strokeWidth: Math.max(1, Style.spaceReal(1.1))
+          PathAngleArc {
+            centerX: disconnectedOrbitFront.width / 2
+            centerY: disconnectedOrbitFront.height / 2
+            radiusX: root.orbitRx
+            radiusY: root.orbitRy
+            startAngle: root.drawFront2Start
+            sweepAngle: root.drawFront2Sweep
           }
         }
       }
@@ -804,6 +952,75 @@ BarWidget {
         y: root.crashTargetY - height / 2
         color: Qt.lighter(root.impactColor, 1.3)
         opacity: 0.95 * Math.pow(1 - progress, 1.6)
+      }
+    }
+
+    // Turn-off transition: the parked dot leaves the planet, joins the orbit
+    // while shifting from green to red, then laps the planet painting the red
+    // ring behind it.
+    Item {
+      id: turnOffDot
+      readonly property bool returning: root.turnOffReturn < 1
+      readonly property real angle: root.turnOffStartAngle + 360 * root.turnOffLap
+      readonly property var orbitPos: root.orbitPoint(angle)
+      readonly property var returnPos: root.turnOffReturnPoint(root.turnOffReturn)
+      readonly property real centerX: returning ? returnPos.x : orbitPos.x
+      readonly property real centerY: returning ? returnPos.y : orbitPos.y
+      readonly property real dotSize: Math.max(2, Style.space(1.5))
+      visible: root.turnOffActive
+      width: dotSize * 5
+      height: width
+      x: centerX - width / 2
+      y: centerY - height / 2
+      z: returning || Math.sin(angle * Math.PI / 180) >= 0 ? 6 : 1
+      opacity: 0.95
+
+      Shape {
+        anchors.fill: parent
+        antialiasing: true
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+          strokeColor: "transparent"
+          fillGradient: RadialGradient {
+            centerX: turnOffDot.width / 2
+            centerY: turnOffDot.height / 2
+            centerRadius: turnOffDot.width / 2
+            focalX: turnOffDot.width / 2
+            focalY: turnOffDot.height / 2
+            GradientStop {
+              position: 0.0
+              color: Util.alpha(root.turnOffDotColor, 0.72)
+            }
+            GradientStop {
+              position: 0.32
+              color: Util.alpha(root.turnOffDotColor, 0.36)
+            }
+            GradientStop {
+              position: 0.7
+              color: Util.alpha(root.turnOffDotDeepColor, 0.12)
+            }
+            GradientStop {
+              position: 1.0
+              color: Util.alpha(root.turnOffDotDeepColor, 0)
+            }
+          }
+          PathAngleArc {
+            centerX: turnOffDot.width / 2
+            centerY: turnOffDot.height / 2
+            radiusX: turnOffDot.width / 2
+            radiusY: turnOffDot.width / 2
+            startAngle: 0
+            sweepAngle: 360
+          }
+        }
+      }
+
+      Rectangle {
+        anchors.centerIn: parent
+        width: turnOffDot.dotSize
+        height: width
+        radius: width / 2
+        color: root.turnOffDotColor
       }
     }
 

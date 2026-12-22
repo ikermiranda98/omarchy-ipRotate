@@ -31,7 +31,10 @@ Python helper.
   compact green patch over a quarter of the planet at the hit point and moves
   the parked green dot to that exact spot. A failed rotation ejects a red fire
   trail and leaves the previous mark untouched, and the disconnected red ring
-  returns complete. The bar icon shows no hover tooltip.
+  returns complete. Pressing Turn off sends the parked green dot back to the
+  orbit while it shifts smoothly from green to red, then makes one revolution
+  around the planet drawing the red ring behind it until the ring is complete.
+  The bar icon shows no hover tooltip.
 - **Minimal accordion panel (360 px, scrollable).** The top bar pairs the
   **Network** toggle directly with the centred Rotate IP and Turn off
   buttons, with no logo, title or label. Thin separators divide the
