@@ -86,6 +86,13 @@ class LayoutTests(unittest.TestCase):
             readme,
         )
 
+    def test_readme_lists_prerequisites_and_alternatives(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("for c in curl bash jq git python3 omarchy; do", readme)
+        self.assertIn("sudo pacman -S --needed curl jq git python3", readme)
+        self.assertIn("bash <(wget -qO- https://raw.githubusercontent.com/", readme)
+        self.assertIn("interactive terminal", readme)
+
 
 if __name__ == "__main__":
     unittest.main()

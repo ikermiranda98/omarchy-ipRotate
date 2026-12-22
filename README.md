@@ -1,12 +1,12 @@
 # ipRotate for Omarchy
 
 An Omarchy bar widget for Cloudflare WARP: connection state, IPv4 block,
-egress address, IP rotation, power, and per-app and per-plugin exclusion in
-hot.
+egress address, IP rotation, power, and hot per-app, browser and plugin
+exclusion.
 
 It is a bar widget, not a standalone window: it loads inside `omarchy-shell`
 at login. The installer also adds an **ipRotate** entry to the app launcher,
-which is only a shortcut that opens the same popup.
+which is a shortcut that opens the same popup.
 
 This repository **is** the Omarchy plugin: `manifest.json`, the QML files,
 `helper/` and `i18n/` live at the root and are installed as a git-managed
@@ -14,115 +14,46 @@ checkout in `~/.config/omarchy/plugins/omarchy-iprotate/`. The bundled engine
 lives at `helper/omarchy-iprotate.sh` and is driven internally by the widget's
 Python helper.
 
-## What works
-
-- **Bar entry with planet icon.** The planet keeps the bar's normal
-  foreground colour in every state. While disconnected, a thin urgent-coloured
-  ring follows the satellite's exact orbit (same radii and tilt) and breathes
-  gently instead of turning the whole globe red or slashing it. When a rotation
-  starts, the satellite erases that ring behind its path until it is gone at
-  the end of the first revolution. Satellite animations use only two colour
-  families: green for a
-  working connection and red for a failure. While connected, a green dot is
-  always parked on one of the planet's landmasses (the last impact point after
-  a rotation, or a fixed land spot after a fresh start) and blinks every
-  1.5 s. While ipRotate is working, a green satellite orbits the planet; a
-  successful rotation crashes onto one of the planet's landmasses, lands a
-  compact green patch over a quarter of the planet at the hit point and moves
-  the parked green dot to that exact spot. A failed rotation ejects a red fire
-  trail and leaves the previous mark untouched, and the disconnected red ring
-  returns complete. Pressing Turn off sends the parked green dot back to the
-  orbit while it shifts smoothly from green to red, then makes one revolution
-  around the planet drawing the red ring behind it until the ring is complete.
-  The bar icon shows no hover tooltip.
-- **Minimal accordion panel (360 px, scrollable).** The top bar pairs the
-  **Network** toggle directly with the centred Rotate IP and Turn off
-  buttons, with no logo, title or label. Thin separators divide the
-  collapsible sections: **Network** (current egress address, IPv4
-  block, last rotation and expandable history; the address has a copy button
-  next to it), then a search field (its placeholder says it is for finding
-  apps to exclude)
-  with the currently excluded apps listed right below it as compact
-  single-line rows; typing searches all apps. No nested cards, apps section
-  title, permanent full app list or per-app descriptions clutter the panel.
-- **Rotation details and history.** The panel shows the last rotation time
-  and an expandable short history of recent rotations with success/failure,
-  time and old → new egress (or the failure detail). History comes from the
-  same log used by the engine.
-- **Rotate IP.** Rotates the WARP egress IP immediately and turns WARP on
-  first if it was off. The button spins while the helper works.
-- **Turn off.** Shown only while WARP is on; turns WARP off and removes the
-  IPv4 block. Both top-bar actions are labeled buttons with icons.
-- **Applications and browsers outside WARP.** Any app from the menu can be
-  excluded or included in hot, including Google Chrome and other
-  Chromium-based browsers: Chromium, Brave, Microsoft Edge, Vivaldi and Opera,
-  in stable, Beta/Dev/Canary/Nightly/Snapshot editions, plus Flatpak packages.
-  Changes apply immediately, also to already-open apps, without reconnecting
-  or rotating WARP.
-- **Omarchy plugins outside WARP.** Installed Omarchy plugins that run their
-  own user services or processes can be excluded like an app — for example
-  **Omdrop** (`netmojo.omdrop`). The engine adds a user systemd drop-in to move
-  the plugin's service into `chromebypass.slice` and migrates running plugin
-  processes there in hot. The plugin installation and `/usr/share/omdrop` are
-  never modified.
-- **Nothing excluded on a fresh install.** Chrome, browsers, apps and plugins
-  stay on WARP until you exclude them from the panel. Updating keeps existing
-  exclusions.
-- **Smart search and icons.** The search field receives focus when the
-  panel opens, shows app icons and localized `.desktop` names/comments
-  (following `~/.config/omarchy/language` or the session locale), folds
-  accents and matches every word. Matches are ranked by relevance: exact and
-  prefix matches on the app name or id first, then word prefixes, substrings
-  and comments.
-- **Keyboard.** `↑`/`↓` move the selection, `PageUp`/`PageDown` page through
-  the list, `Home`/`End` jump to the ends, `Enter` toggles the selected app or
-  plugin, and `Esc` clears the query (a second `Esc` closes the panel).
-- **Excluded-first ordering.** Excluded apps and plugins appear first and the
-  rest alphabetically; while searching, relevance ranks entries inside both
-  groups. Toggling an entry keeps the selection on the same app or plugin
-  across reordering.
-- **Automatic refresh.** Full status with egress probes and the app list
-  refresh when the panel opens and after every action; local fast status
-  refreshes periodically in the background.
-- **No notifications.** Rotation runs silently and the panel shows no action
-  or error banners; outcomes are recorded in history.
-- **Omarchy integration.** Native components (`BarWidget`, `WidgetButton`,
-  `KeyboardPanel`, `Button`, `ToggleSwitch`, `TextField`, `BorderSurface`,
-  `Flickable`, `WheelScroll`), active theme tokens, motion, English/Spanish
-  translations, and an app-launcher shortcut installed by `install.sh`.
-- **WARP rotation core.** Blocks IPv4 inside the tunnel so egress uses IPv6,
-  reconnects in levels, verifies that the egress IP really changed, keeps a
-  watchdog that lifts the block if IPv6 is lost, and protects the last-resort
-  re-registration against Cloudflare rate limits.
-- **Hot exclusion.** Uses `cgroup v2` plus `nftables`; excluded apps,
-  browsers and plugins leave through the normal connection while the rest of
-  the system stays on WARP. Including Chrome or the last excluded app again
-  restores the original `.desktop` files, removes the prewarm drop-in and
-  removes the user wrappers when no exclusion remains.
-- **Git-managed plugin with clean removal.** Repo root is the plugin;
-  `install.sh` installs, updates and uninstalls it as a git-managed Omarchy
-  plugin. Uninstalling removes the system files, nftables rules, services,
-  sudoers rule, wrappers, overrides and plugin drop-ins; `--purge` also deletes
-  saved state and history.
-
-## Requirements
-
-- Omarchy with `omarchy-shell`, `jq`, `git` and `python3` (all part of a
-  normal Omarchy install).
-- `bash`, `systemd`, `nftables`, `curl`, `sudo` and Cloudflare WARP
-  (`warp-cli` / `warp-svc`).
-- Optional: `gum` for prompts, and Google Chrome or another supported
-  Chromium browser for browser exclusion.
-
-Run the widget as your normal user; never as root. The engine asks for `sudo`
-only for the system operations that need it.
-
 ## Install
 
-One command installs the plugin as a git checkout, enables the bar widget,
-adds the app-launcher entry and runs the one-time system preparation. It asks
-for your `sudo` password once (and installs missing `nftables` / Cloudflare
-WARP packages if needed):
+### Before you install
+
+The one-line installer needs:
+
+- Omarchy with `omarchy` and `omarchy-shell`
+- `bash` and `curl` (or `wget`)
+- `jq`, `git` and `python3`
+- `sudo` for the one-time system setup
+
+A normal Omarchy desktop usually has all of these, but `curl` is not guaranteed
+on every Linux distribution or minimal Arch install. Check them with:
+
+```bash
+for c in curl bash jq git python3 omarchy; do
+  command -v "$c" >/dev/null || echo "missing: $c"
+done
+```
+
+If something is missing:
+
+```bash
+sudo pacman -S --needed curl jq git python3
+```
+
+If you do not have `curl` but have `wget`:
+
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh)
+```
+
+Run the installer from an interactive terminal. The first-time setup asks for
+your `sudo` password once and installs missing `nftables` and Cloudflare WARP
+packages if needed.
+
+### One command
+
+Installs the plugin as a git checkout, enables the bar widget, adds the
+app-launcher entry and runs the one-time system preparation:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | bash
@@ -149,8 +80,8 @@ After that, **Rotate IP** and app/plugin exclusion work directly from the panel.
 
 There is no separate daemon or autostart entry: the widget is part of the
 shell, so it starts with the desktop session. The **ipRotate** entry in the app
-launcher is just a shortcut to the popup. Click the planet icon, the launcher
-entry, or run `omarchy-shell omarchy-iprotate toggle`.
+launcher is a shortcut to the popup. Click the planet icon, the launcher entry,
+or run `omarchy-shell omarchy-iprotate toggle`.
 
 ### Update and remove
 
@@ -161,16 +92,16 @@ entry, or run `omarchy-shell omarchy-iprotate toggle`.
 ```
 
 Both removal modes ask first; add `--yes` for a script. Before removing the
-plugin they run its cleanup: disconnect/stop WARP, remove the IPv4 block,
-nftables tables and services, restore the original Chrome/app `.desktop`
-files, remove the prewarm and plugin drop-ins, user wrappers, `/etc` and
-`/usr/local` files and `/etc/sudoers.d/omarchy-iprotate`.
+plugin they disconnect/stop WARP and clean up the IPv4 block, nftables tables
+and services, Chrome/app `.desktop` overrides, prewarm and plugin drop-ins, user
+wrappers, `/etc` and `/usr/local` files, the launcher entry and
+`/etc/sudoers.d/omarchy-iprotate`.
 
 `--uninstall` keeps your preferences and history in
-`~/.local/state/omarchy-iprotate/` (so a reinstall keeps exclusions). `--purge`
+`~/.local/state/omarchy-iprotate/` so a reinstall keeps exclusions. `--purge`
 also deletes that directory. Cleanup needs `sudo`; with `--yes` in a
-non-interactive script, make sure `sudo` is already cached or passwordless, or
-the system files cannot be removed.
+non-interactive script, make sure `sudo` is already cached, or the system files
+cannot be removed.
 
 The equivalent manual steps for the plugin-specific part are:
 
@@ -195,6 +126,88 @@ omarchy-shell omarchy-iprotate refresh
 omarchy-shell omarchy-iprotate rotate
 ```
 
+## Features
+
+- **Bar entry with planet icon.** The planet keeps the bar's normal foreground
+  colour in every state. While disconnected, a thin urgent-coloured ring
+  follows the satellite's exact orbit (same radii and tilt) and breathes
+  gently. When a rotation starts, the satellite erases that ring behind its
+  path until it is gone at the end of the first revolution. Satellite
+  animations use green for a working connection and red for a failure. While
+  connected, a green dot is always parked on one of the planet's landmasses
+  (the last impact point after a rotation, or a fixed land spot after a fresh
+  start) and blinks every 1.5 s. While ipRotate is working, a green satellite
+  orbits the planet; a successful rotation crashes onto the planet, lands a
+  compact green patch at the hit point and moves the parked dot there. A failed
+  rotation ejects a red fire trail and leaves the previous mark untouched while
+  the complete red ring returns. Pressing **Turn off** sends the parked green
+  dot back to the orbit while it shifts smoothly from green to red, then makes
+  one revolution drawing the red ring behind it until the ring is complete.
+- **Minimal accordion panel (360 px, scrollable).** The top bar pairs the
+  **Network** toggle with the centred **Rotate IP** and **Turn off** buttons.
+  The expandable **Network** section shows the current egress address with a
+  copy button, the IPv4 block state, the last rotation time and expandable
+  history. Below it, a search field finds apps and plugins to exclude; without
+  a query, the currently excluded apps and plugins appear as compact rows with
+  icons.
+- **Rotation details and history.** The panel shows the last rotation time and
+  a short expandable history of recent rotations with success/failure, time
+  and old → new egress (or the failure detail), read from the engine's history
+  log.
+- **Rotate IP.** Rotates the WARP egress IP immediately and turns WARP on first
+  if it was off. The button spins while the helper works.
+- **Turn off.** Shown only while WARP is on; turns WARP off and removes the
+  IPv4 block. Both top-bar actions are labelled buttons with icons.
+- **Applications and browsers outside WARP.** Exclude or include any app from
+  the menu in hot, including Google Chrome and other Chromium-based browsers:
+  Chromium, Brave, Microsoft Edge, Vivaldi and Opera in stable,
+  Beta/Dev/Canary/Nightly/Snapshot editions, plus Flatpak packages. Changes
+  apply immediately, also to already-open apps, without reconnecting or
+  rotating WARP.
+- **Omarchy plugins outside WARP.** Installed Omarchy plugins that run their
+  own user services or processes can be excluded like an app, for example
+  **Omdrop** (`netmojo.omdrop`). The engine adds a user systemd drop-in to move
+  the plugin's service into `chromebypass.slice` and migrates running plugin
+  processes there in hot. Plugin installations and `/usr/share/omdrop` are
+  never modified.
+- **Fresh installs and updates.** Fresh installs start with nothing excluded,
+  so apps, browsers and plugins use WARP until you exclude them from the
+  panel. Updates keep existing exclusions.
+- **Smart search and icons.** The search field receives focus when the panel
+  opens, shows app icons and localized `.desktop` names/comments (following
+  `~/.config/omarchy/language` or the session locale), folds accents and
+  matches every word. Results are ranked by relevance: exact and prefix matches
+  on the name or id first, then word prefixes, substrings and comments.
+- **Keyboard.** `↑`/`↓` move the selection, `PageUp`/`PageDown` page through
+  the list, `Home`/`End` jump to the ends, `Enter` toggles the selected app or
+  plugin, and `Esc` clears the query (a second `Esc` closes the panel).
+- **Excluded-first ordering.** Excluded apps and plugins appear first and the
+  rest alphabetically; while searching, relevance ranks entries inside both
+  groups. Toggling an entry keeps the selection on the same entry across
+  reordering.
+- **Automatic refresh.** Full status with egress probes and the app/plugin list
+  refresh when the panel opens and after every action; local fast status
+  refreshes periodically in the background.
+- **Silent rotation.** Outcomes are recorded in the Network history; the panel
+  does not show action or error banners.
+- **Omarchy integration.** Native components (`BarWidget`, `WidgetButton`,
+  `KeyboardPanel`, `Button`, `ToggleSwitch`, `TextField`, `BorderSurface`,
+  `Flickable`, `WheelScroll`), active theme tokens, motion, English/Spanish
+  translations, and an app-launcher shortcut installed by `install.sh`.
+- **WARP rotation core.** Blocks IPv4 inside the tunnel so egress uses IPv6,
+  reconnects in levels, verifies that the egress IP really changed, keeps a
+  watchdog that lifts the block if IPv6 is lost, and protects last-resort
+  re-registration against Cloudflare rate limits.
+- **Hot exclusion.** Uses `cgroup v2` plus `nftables`; excluded apps, browsers
+  and plugins leave through the normal connection while the rest of the system
+  stays on WARP. Including the last excluded entry restores the original
+  `.desktop` files, removes the prewarm drop-in and removes the user wrappers.
+- **Git-managed plugin with clean removal.** Repo root is the plugin;
+  `install.sh` installs, updates and uninstalls it as a git-managed Omarchy
+  plugin. Uninstalling removes the system files, nftables rules, services,
+  sudoers rule, wrappers, overrides and plugin drop-ins; `--purge` also deletes
+  saved state and history.
+
 ## Engine CLI
 
 The widget normally calls the bundled engine for you, but it can also be used
@@ -203,6 +216,8 @@ directly for diagnostics or recovery:
 ```bash
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --status --json --fast
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --list-apps --json
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --on
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --off
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --setup
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --cleanup
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --exclude-app <app.desktop>
@@ -217,9 +232,9 @@ directly for diagnostics or recovery:
 
 `--list-apps --json` returns both `.desktop` entries and installed plugins with
 `id`, `kind` (`app`/`plugin`), `name`, `icon`, `comment`, `chrome`, `browser`
-family and `excluded`. Chrome's historical IDs
-(`google-chrome.desktop`, `com.google.Chrome.desktop`) continue using the
-`chrome-bypass` preference and launcher as before.
+family and `excluded`. Chrome's historical IDs (`google-chrome.desktop`,
+`com.google.Chrome.desktop`) continue using the `chrome-bypass` preference and
+launcher for compatibility.
 
 ## Environment variables
 

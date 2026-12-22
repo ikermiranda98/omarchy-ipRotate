@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# omarchy-iprotate — rota la IP de salida de WARP. Sin argumentos hace todo.
+# omarchy-iprotate — controla Cloudflare WARP y excluye apps/plugins en caliente.
+# Sin argumentos prepara, comprueba y rota la IP de salida (en terminal pregunta
+# por Chrome; el panel usa --exclude-app / --exclude-plugin).
 #
 # Pensado para Omarchy (Arch + Hyprland), pero vale en cualquier Arch.
 # Se ejecuta como tu usuario (pedirá sudo), nunca como root.
@@ -3781,7 +3783,7 @@ if [[ "$MODE" == "off" ]]; then
     remove_policy
     sudo_run systemctl stop warp-svc >/dev/null 2>&1 || say "aviso: no pude parar warp-svc"
     log_event "off" ""
-    say "listo: WARP apagado y sin bloqueo IPv4 (la preferencia de Chrome no cambia)"
+    say "listo: WARP apagado y sin bloqueo IPv4 (las exclusiones no cambian)"
     exit 0
 fi
 
