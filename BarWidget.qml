@@ -15,8 +15,10 @@ import qs.Commons as Commons
 // lighting a compact green patch over a quarter of its surface at the hit
 // point; the satellite's green dot then stays parked on that exact spot,
 // blinking as a permanent mark. A failed rotation veers away burning red and
-// fades out. Satellite animations use only two colour families: green for a
-// working connection and red for a failed one.
+// fades out. Turning WARP off flies the parked dot back to the orbit and paints
+// the red ring; turning it on reverses that trip, ending in a landing. Satellite
+// animations use only two colour families: green for a working connection and
+// red for a failed one.
 BarWidget {
   id: root
   moduleName: "omarchy-iprotate"
@@ -72,13 +74,15 @@ BarWidget {
   readonly property bool spinActive: rotating && !crashActive && canAnimate
   readonly property bool disconnected: statusLoaded && !connected
   readonly property int orbitDuration: 2800
+  readonly property bool turnOnOrbiting: turnOnActive && !turnOnLanding && canAnimate
   readonly property bool ringVisible: turnOffActive
-    || (disconnected && !crashActive && ringErase < 1)
+    || (turnOnActive && turnOnLap < 1)
+    || (disconnected && !turnOnActive && !crashActive && ringErase < 1)
   // Parked satellite dot: always marks the connected state. It stays on the
   // last impact point after a rotation, or on a fixed land spot before the
   // first crash so a freshly started shell never shows a bare planet.
   readonly property bool parkedDotVisible: (!statusLoaded || connected)
-    && !turnOffActive
+    && !turnOffActive && !turnOnActive
     && !(crashActive && crashOutcome === "crash")
   readonly property var defaultParkedSpot: [0.0, 0.37]
   readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
@@ -94,8 +98,14 @@ BarWidget {
     root.urgentColor, Math.min(1, root.turnOffReturn))
   readonly property color turnOffDotDeepColor: Util.mix(root.impactDeepColor,
     root.fireDeepColor, Math.min(1, root.turnOffReturn))
+  readonly property color orbitDotColor: turnOnOrbiting
+    ? Util.mix(root.urgentColor, root.satelliteColor, Math.min(1, root.turnOnLap))
+    : root.satelliteColor
   property real ringBreath: 0
   property real ringErase: 0
+  property bool turnOnActive: false
+  property bool turnOnLanding: false
+  property real turnOnLap: 0
   property bool turnOffActive: false
   property real turnOffReturn: 0
   property real turnOffLap: 0
@@ -116,9 +126,9 @@ BarWidget {
   // emerges from the far limb instead of popping into view.
   readonly property real orbitStartAngle: 280
   // Remaining disconnected ring as the satellite erases it behind its path
-  // during the first revolution. The sweep runs from the satellite's current
-  // angle forward to orbitStartAngle + 360, split at the front/back horizon.
-  readonly property real ringArcStart: orbitStartAngle + 360 * ringErase
+  // during the first revolution. Turn on uses the same sweep via turnOnLap.
+  readonly property real ringEraseProgress: turnOnActive ? turnOnLap : ringErase
+  readonly property real ringArcStart: orbitStartAngle + 360 * ringEraseProgress
   readonly property real ringFrontStart: Math.max(ringArcStart, 360)
   readonly property real ringFrontSweep: Math.max(0, 540 - ringFrontStart)
   readonly property real ringBack1Sweep: Math.max(0, 360 - ringArcStart)
@@ -256,6 +266,69 @@ BarWidget {
     turnOffLap = 0
   }
 
+  function maybeStartTurnOn() {
+    if (!backend || !backend.busy || backend.busyAction !== "on")
+      return
+    if (turnOnActive || !statusLoaded || connected || !canAnimate || crashActive)
+      return
+    if (turnOffActive)
+      cancelTurnOffAnimation()
+    startTurnOnAnimation()
+  }
+
+  function startTurnOnAnimation() {
+    turnOnLanding = false
+    turnOnLap = 0
+    turnOnActive = true
+    turnOnLapAnimation.restart()
+  }
+
+  function maybeLandTurnOn() {
+    if (!turnOnActive || turnOnLanding || !connected || turnOnLap < 1)
+      return
+    if (!canAnimate) {
+      finishTurnOnAnimation()
+      return
+    }
+    turnOnLanding = true
+    triggerCrash()
+    if (!crashActive)
+      finishTurnOnAnimation()
+  }
+
+  function finishTurnOnAnimation() {
+    turnOnLapAnimation.stop()
+    turnOnActive = false
+    turnOnLanding = false
+    turnOnLap = 0
+  }
+
+  function cancelTurnOnAnimation(withMiss) {
+    if (!turnOnActive)
+      return
+    var hadLanding = turnOnLanding || crashActive
+    turnOnLapAnimation.stop()
+    turnOnActive = false
+    turnOnLanding = false
+    turnOnLap = 0
+    if (hadLanding) {
+      fallAnimation.stop()
+      impactAnimation.stop()
+      crashProgress = 0
+      impactProgress = 0
+      crashActive = false
+    }
+    if (withMiss && canAnimate)
+      triggerMiss()
+  }
+
+  function maybeFailTurnOn() {
+    if (!backend || backend.busy)
+      return
+    if (turnOnActive && !connected)
+      cancelTurnOnAnimation(true)
+  }
+
   function triggerCrash() {
     if (!canAnimate || crashActive)
       return
@@ -337,6 +410,8 @@ BarWidget {
     crashProgress = 0
     impactProgress = 0
     crashActive = false
+    if (turnOnActive)
+      finishTurnOnAnimation()
   }
 
   function updateMarker(raw) {
@@ -389,14 +464,29 @@ BarWidget {
     onTriggered: root.updateMarker(root.markerRaw)
   }
 
-  // One full diagonal turn around the still planet while a rotation runs.
+  // One full diagonal turn around the still planet while a rotation or a
+  // turn-on runs.
   NumberAnimation on orbitAngle {
-    running: root.spinActive
+    running: root.spinActive || root.turnOnOrbiting
     from: root.orbitStartAngle
     to: root.orbitStartAngle + 360
     duration: Style.duration(root.orbitDuration)
     loops: Animation.Infinite
     easing.type: Easing.Linear
+  }
+
+  // Turn on: the first lap erases the red ring behind the satellite. Once the
+  // ring is gone, wait for WARP to connect and then land.
+  NumberAnimation {
+    id: turnOnLapAnimation
+    target: root
+    property: "turnOnLap"
+    from: 0
+    to: 1
+    duration: Style.duration(root.orbitDuration)
+    loops: 1
+    easing.type: Easing.Linear
+    onFinished: root.maybeLandTurnOn()
   }
 
   // The disconnected ring is erased behind the satellite during its first
@@ -445,11 +535,15 @@ BarWidget {
   onRotatingChanged: {
     if (rotating && turnOffActive)
       root.cancelTurnOffAnimation()
+    if (rotating && turnOnActive)
+      root.cancelTurnOnAnimation(false)
   }
 
   onConnectedChanged: {
     if (connected && turnOffActive)
       root.cancelTurnOffAnimation()
+    if (connected)
+      root.maybeLandTurnOn()
   }
 
   // Blink the parked dot on a 1.5 s cycle: full brightness at phase 0 so it
@@ -539,8 +633,15 @@ BarWidget {
       else
         root.triggerMiss()
     }
-    function onBusyChanged() { root.maybeStartTurnOff() }
-    function onBusyActionChanged() { root.maybeStartTurnOff() }
+    function onBusyChanged() {
+      root.maybeStartTurnOff()
+      root.maybeStartTurnOn()
+      root.maybeFailTurnOn()
+    }
+    function onBusyActionChanged() {
+      root.maybeStartTurnOff()
+      root.maybeStartTurnOn()
+    }
   }
 
   Timer {
@@ -787,7 +888,7 @@ BarWidget {
       rotation: root.orbitTilt
       transformOrigin: Item.Center
       z: root.dotOnFront ? 4 : 1
-      visible: root.spinActive
+      visible: root.spinActive || root.turnOnOrbiting
 
       Shape {
         anchors.fill: parent
@@ -795,7 +896,7 @@ BarWidget {
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
           fillColor: "transparent"
-          strokeColor: root.satelliteColor
+          strokeColor: root.orbitDotColor
           strokeWidth: Math.max(1, Style.spaceReal(1.1))
           capStyle: ShapePath.RoundCap
           PathAngleArc {
@@ -814,7 +915,7 @@ BarWidget {
         width: Math.max(2, Style.space(1.5))
         height: width
         radius: width / 2
-        color: root.satelliteColor
+        color: root.orbitDotColor
         x: orbitFrame.width / 2 + root.orbitRx * Math.cos(theta) - width / 2
         y: orbitFrame.height / 2 + root.orbitRy * Math.sin(theta) - height / 2
       }
