@@ -127,7 +127,7 @@ Item {
     return strings.t("details.never")
   }
 
-  implicitWidth: Style.space(360)
+  implicitWidth: Style.space(340)
   implicitHeight: Math.min(contentColumn.implicitHeight, Style.space(860))
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -386,7 +386,7 @@ Item {
       // collapses to a single Turn on while it is off.
       Item {
         width: parent.width
-        height: Style.space(40)
+        height: Style.space(36)
 
         Item {
           id: networkToggle
@@ -394,7 +394,7 @@ Item {
           anchors.leftMargin: -Style.space(4)
           anchors.verticalCenter: parent.verticalCenter
           width: networkRow.implicitWidth + Style.space(8)
-          height: Style.space(32)
+          height: Style.space(30)
 
           Rectangle {
             anchors.fill: parent
@@ -442,7 +442,7 @@ Item {
           id: actionCapsule
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          height: Style.space(34)
+          height: Style.space(32)
           width: capsuleRow.implicitWidth + Style.space(4)
           radius: Style.cornerRadius
           color: root.hasStatus && !root.powerOn
@@ -520,7 +520,9 @@ Item {
       BorderSurface {
         visible: root.networkExpanded
         width: parent.width
-        height: visible ? networkColumn.implicitHeight : 0
+        height: visible
+          ? networkColumn.implicitHeight + Style.space(8)
+          : 0
         radius: Style.cornerRadius
         color: Util.alpha(root.fg, 0.022)
         borderSpec: Border.none()
@@ -530,11 +532,12 @@ Item {
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.top: parent.top
-          spacing: Style.space(6)
+          anchors.topMargin: Style.space(4)
+          spacing: Style.space(4)
 
           BorderSurface {
             width: parent.width
-            height: Style.space(40)
+            height: Style.space(36)
             radius: Style.cornerRadius
             color: Util.alpha(root.fg, 0.035)
             borderSpec: Border.none()
@@ -580,11 +583,11 @@ Item {
 
           Row {
             width: parent.width
-            spacing: Style.space(6)
+            spacing: Style.space(4)
 
             BorderSurface {
-              width: (parent.width - Style.space(6)) / 2
-              height: Style.space(40)
+              width: (parent.width - Style.space(4)) / 2
+              height: Style.space(36)
               radius: Style.cornerRadius
               color: Util.alpha(root.fg, 0.035)
               borderSpec: Border.none()
@@ -630,8 +633,8 @@ Item {
             }
 
             BorderSurface {
-              width: (parent.width - Style.space(6)) / 2
-              height: Style.space(40)
+              width: (parent.width - Style.space(4)) / 2
+              height: Style.space(36)
               radius: Style.cornerRadius
               color: Util.alpha(root.fg, 0.035)
               borderSpec: Border.none()
@@ -667,7 +670,7 @@ Item {
 
           BorderSurface {
             width: parent.width
-            height: Style.space(30)
+            height: Style.space(28)
             radius: Style.cornerRadius
             color: historyMouse.containsMouse && root.hasHistory
               ? Style.hoverFillFor(root.fg, root.accent)
@@ -731,7 +734,7 @@ Item {
             id: historyList
             visible: root.historyExpanded && root.hasHistory
             width: parent.width
-            spacing: Style.space(6)
+            spacing: Style.space(4)
 
             Repeater {
               model: root.history
@@ -815,8 +818,8 @@ Item {
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.top: parent.top
-          anchors.topMargin: Style.space(8)
-          spacing: Style.space(6)
+          anchors.topMargin: Style.space(6)
+          spacing: Style.space(4)
 
           Item {
             width: parent.width
@@ -922,7 +925,7 @@ Item {
           Flickable {
             id: appsFlick
             width: parent.width
-            height: visible ? Math.min(appsColumn.implicitHeight, Style.space(228)) : 0
+            height: visible ? Math.min(appsColumn.implicitHeight, Style.space(204)) : 0
             visible: root.appsLoaded && root.visibleApps.length > 0
             contentWidth: width
             contentHeight: appsColumn.implicitHeight
@@ -938,7 +941,7 @@ Item {
 
             WheelScroll {
               flickable: appsFlick
-              stepHeight: Style.space(38)
+              stepHeight: Style.space(34)
             }
 
             Column {
@@ -959,7 +962,7 @@ Item {
                   readonly property bool excluded: !!modelData.excluded
 
                   width: appsColumn.width
-                  height: Style.space(38)
+                  height: Style.space(34)
                   radius: Style.cornerRadius
                   color: hot
                     ? Style.hoverFillFor(root.fg, root.accent)
