@@ -100,6 +100,7 @@ Item {
   readonly property color fg: Commons.Color.popups.text
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
+  readonly property color positive: "#9ece6a"
   readonly property color dim: Qt.rgba(fg.r, fg.g, fg.b, 0.58)
   readonly property color faint: Qt.rgba(fg.r, fg.g, fg.b, 0.28)
 
@@ -379,49 +380,137 @@ Item {
       width: flick.width
       spacing: 0
 
-      // Top bar: Network toggle, centred Rotate IP and Turn off share one
-      // pill style so all three controls read as the same family.
+      // Top bar: bare Network disclosure on the left, action capsule on the
+      // right. The capsule splits into New IP + Turn off while WARP is on and
+      // collapses to a single Turn on while it is off.
       Item {
         width: parent.width
         height: Style.space(40)
 
-        TopPill {
+        Item {
+          id: networkToggle
           anchors.left: parent.left
-          anchors.top: parent.top
-          label: strings.t("network.title")
-          trailingIcon: root.networkExpanded ? "▴" : "▾"
-          tone: root.fg
-          selected: root.networkExpanded
-          onActivated: root.networkExpanded = !root.networkExpanded
-        }
+          anchors.leftMargin: -Style.space(4)
+          anchors.verticalCenter: parent.verticalCenter
+          width: networkRow.implicitWidth + Style.space(8)
+          height: Style.space(32)
 
-        TopPill {
-          anchors.horizontalCenter: parent.horizontalCenter
-          anchors.top: parent.top
-          label: strings.t("action.rotate")
-          leadingIcon: "󰁪"
-          tone: root.accent
-          enabled: !root.busy && root.scriptAvailable
-          spinning: root.busy && root.backend && root.backend.busyAction === "rotate"
-          onActivated: {
-            if (root.backend)
-              root.backend.rotate()
-            root.focusSearch()
+          Rectangle {
+            anchors.fill: parent
+            radius: Style.cornerRadius
+            color: Util.alpha(root.fg,
+              networkMouse.pressed ? 0.12 : networkMouse.containsMouse ? 0.06 : 0)
+            Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+          }
+
+          Row {
+            id: networkRow
+            anchors.centerIn: parent
+            spacing: Style.space(6)
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: strings.t("network.title")
+              color: root.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.weight: Font.Medium
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.networkExpanded ? "▴" : "▾"
+              color: Util.alpha(root.fg, 0.66)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+          }
+
+          MouseArea {
+            id: networkMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.networkExpanded = !root.networkExpanded
           }
         }
 
-        TopPill {
+        BorderSurface {
+          id: actionCapsule
           anchors.right: parent.right
-          anchors.top: parent.top
-          visible: root.hasStatus && root.powerOn
-          label: strings.t("action.off")
-          leadingIcon: "󰐥"
-          tone: root.urgent
-          enabled: !root.busy && root.scriptAvailable
-          onActivated: {
-            if (root.backend)
-              root.backend.power(false)
-            root.focusSearch()
+          anchors.verticalCenter: parent.verticalCenter
+          height: Style.space(34)
+          width: capsuleRow.implicitWidth + Style.space(4)
+          radius: Style.cornerRadius
+          color: root.hasStatus && !root.powerOn
+            ? Util.alpha(root.positive, 0.07)
+            : Util.alpha(root.fg, 0.04)
+          borderSpec: Border.flat(root.hasStatus && !root.powerOn
+            ? Util.alpha(root.positive, 0.5)
+            : Util.alpha(root.fg, 0.16), 1)
+
+          Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+
+          Row {
+            id: capsuleRow
+            anchors.centerIn: parent
+            spacing: 0
+
+            TopSegment {
+              visible: !root.hasStatus || root.powerOn
+              label: strings.t("action.newIp")
+              leadingIcon: "󰁪"
+              tone: root.accent
+              enabled: !root.busy && root.scriptAvailable
+              spinning: root.busy && root.backend && root.backend.busyAction === "rotate"
+              onActivated: {
+                if (root.backend)
+                  root.backend.rotate()
+                root.focusSearch()
+              }
+            }
+
+            Item {
+              visible: root.hasStatus && root.powerOn
+              width: Style.space(1)
+              height: Style.space(28)
+
+              Rectangle {
+                anchors.centerIn: parent
+                width: Style.space(1)
+                height: Style.space(16)
+                color: Util.alpha(root.fg, 0.15)
+              }
+            }
+
+            TopSegment {
+              visible: root.hasStatus && root.powerOn
+              label: strings.t("action.off")
+              leadingIcon: "󰐥"
+              tone: root.urgent
+              enabled: !root.busy && root.scriptAvailable
+              onActivated: {
+                if (root.backend)
+                  root.backend.power(false)
+                root.focusSearch()
+              }
+            }
+
+            TopSegment {
+              visible: root.hasStatus && !root.powerOn
+              label: strings.t("action.on")
+              leadingIcon: "󰐥"
+              tone: root.positive
+              emphasized: true
+              enabled: !root.busy && root.scriptAvailable
+              onActivated: {
+                if (root.backend)
+                  root.backend.power(true)
+                root.focusSearch()
+              }
+            }
           }
         }
       }

@@ -175,14 +175,14 @@ system_prepared() {
 run_automatic_setup() {
   local helper="$TARGET/helper/omarchy-iprotate.sh"
   if [[ "${IPROTATE_NO_SETUP:-0}" == "1" || ! -f "$helper" ]]; then
-    say "One-time setup (from a terminal, asks for sudo once) before using Rotate IP from the panel:"
+    say "One-time setup (from a terminal, asks for sudo once) before using New IP from the panel:"
     say "  \"$helper\" --setup"
     return 0
   fi
   if [[ -t 0 ]]; then
     say "Preparing system integration (asks for sudo once)..."
     if bash "$helper" --setup; then
-      say "System integration ready: Rotate IP and exclusions work from the panel."
+      say "System integration ready: New IP and exclusions work from the panel."
     else
       say "warning: automatic setup could not finish; run it again in a terminal:"
       say "  \"$helper\" --setup"
@@ -190,7 +190,7 @@ run_automatic_setup() {
   elif (exec </dev/tty) 2>/dev/null; then
     say "Preparing system integration (asks for sudo once)..."
     if bash "$helper" --setup </dev/tty; then
-      say "System integration ready: Rotate IP and exclusions work from the panel."
+      say "System integration ready: New IP and exclusions work from the panel."
     else
       say "warning: automatic setup could not finish; run it again in a terminal:"
       say "  \"$helper\" --setup"
