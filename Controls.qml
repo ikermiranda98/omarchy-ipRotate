@@ -377,7 +377,8 @@ Item {
 
     Column {
       id: contentColumn
-      width: flick.width
+      x: Style.space(6)
+      width: flick.width - Style.space(12)
       spacing: 0
 
       // Top bar: bare Network disclosure on the left, action capsule on the
