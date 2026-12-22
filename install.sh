@@ -167,10 +167,43 @@ install -m 0644 "$TARGET/packaging/$PLUGIN_ID.svg" \
   "$DATA_HOME/icons/hicolor/scalable/apps/$PLUGIN_ID.svg"
 refresh_desktop
 
+system_prepared() {
+  [[ -e /usr/local/lib/omarchy-iprotate/v6-watchdog.sh &&
+     -e /etc/nftables.d/warpv6.nft ]]
+}
+
+run_automatic_setup() {
+  local helper="$TARGET/helper/omarchy-iprotate.sh"
+  if [[ "${IPROTATE_NO_SETUP:-0}" == "1" || ! -f "$helper" ]]; then
+    say "One-time setup (from a terminal, asks for sudo once) before using Rotate IP from the panel:"
+    say "  \"$helper\" --setup"
+    return 0
+  fi
+  if [[ -t 0 ]]; then
+    say "Preparing system integration (asks for sudo once)..."
+    if bash "$helper" --setup; then
+      say "System integration ready: Rotate IP and exclusions work from the panel."
+    else
+      say "warning: automatic setup could not finish; run it again in a terminal:"
+      say "  \"$helper\" --setup"
+    fi
+  elif (exec </dev/tty) 2>/dev/null; then
+    say "Preparing system integration (asks for sudo once)..."
+    if bash "$helper" --setup </dev/tty; then
+      say "System integration ready: Rotate IP and exclusions work from the panel."
+    else
+      say "warning: automatic setup could not finish; run it again in a terminal:"
+      say "  \"$helper\" --setup"
+    fi
+  else
+    say "No terminal available for the one-time setup. Run once in a terminal:"
+    say "  \"$helper\" --setup"
+  fi
+}
+
 VERSION=$(jq -r '.version // "unknown"' "$TARGET/manifest.json")
 say "Installed ipRotate $VERSION. Look for ipRotate in the app launcher, or run:"
 say "  omarchy-shell $PLUGIN_ID toggle"
-if (( FRESH_INSTALL )) || [[ ! -e /usr/local/lib/omarchy-iprotate/v6-watchdog.sh || ! -e /etc/nftables.d/warpv6.nft ]]; then
-  say "One-time setup (from a terminal, asks for sudo once) before using Rotate IP from the panel:"
-  say "  \"$TARGET/helper/omarchy-iprotate.sh\" --setup"
+if (( FRESH_INSTALL )) || ! system_prepared; then
+  run_automatic_setup
 fi

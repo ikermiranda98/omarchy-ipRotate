@@ -60,6 +60,7 @@ class InstallTests(unittest.TestCase):
             "XDG_STATE_HOME": str(temp / "state"),
             "XDG_BIN_HOME": str(temp / "userbin"),
             "REPO_SRC": str(ROOT),
+            "IPROTATE_NO_SETUP": "1",
             "PATH": f"{stub.parent}:{env.get('PATH', '')}",
         })
         if extra_env:

@@ -110,8 +110,10 @@ only for the system operations that need it.
 
 ## Install
 
-One command installs the plugin as a git checkout, enables the bar widget and
-adds the app-launcher entry:
+One command installs the plugin as a git checkout, enables the bar widget,
+adds the app-launcher entry and runs the one-time system preparation. It asks
+for your `sudo` password once (and installs missing `nftables` / Cloudflare
+WARP packages if needed):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | bash
@@ -124,18 +126,17 @@ omarchy plugin add https://github.com/ikermiranda98/omarchy-iprotate --enable --
 ~/.config/omarchy/plugins/omarchy-iprotate/install.sh
 ```
 
-Then run the one-time preparation from a terminal (it asks for `sudo` once).
-It writes the systemd/nftables files and the limited sudoers rule so the panel
-can rotate IP and toggle exclusions without asking for a password:
+The preparation writes the systemd/nftables files and the limited sudoers rule
+so the panel can rotate IP and toggle exclusions without asking for a password.
+It runs automatically whenever the installer has a terminal (the `curl | bash`
+pipeline reads the password prompt from `/dev/tty`). In a non-interactive
+script with no terminal, run it once manually:
 
 ```bash
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --setup
 ```
 
-On a normal machine the panel's helper runs non-interactively and cannot write
-to `/etc` or install the sudoers rule by itself, so run `--setup` before using
-**Rotate IP** or toggling apps from the panel. If you skip it, the first
-rotation from a terminal installs the rule automatically.
+After that, **Rotate IP** and app/plugin exclusion work directly from the panel.
 
 There is no separate daemon or autostart entry: the widget is part of the
 shell, so it starts with the desktop session. The **ipRotate** entry in the app
@@ -380,10 +381,12 @@ desktop-entry validation on every push to `main` and on pull requests.
   (or the plugin's own unit drop-in), and inspect
   `systemctl --user show airdrop-receiver.service -p Slice -p DropInPaths`.
 - **Rotation asks for a password / first rotation from the panel does
-  nothing:** run the engine once in a terminal with `--setup` (prepares the
-  system files and the limited sudoers rule; `--install-sudoers` alone only
-  handles the rule). The panel's helper runs non-interactively and cannot write
-  to `/etc` or install the rule from the popup.
+  nothing:** run the engine once in a terminal with `--setup` (installs missing
+  dependencies, prepares the system files and the limited sudoers rule;
+  `--install-sudoers` alone only handles the rule). The panel's helper runs
+  non-interactively and cannot write to `/etc` or install the rule from the
+  popup. The installer normally runs `--setup` automatically when a terminal is
+  available.
 - **Update fails connecting to GitHub:** if WARP is on, its IPv4 block can
   prevent reaching GitHub. Turn WARP off from the panel and retry;
   `install.sh` keeps the installed copy when the fetch fails.

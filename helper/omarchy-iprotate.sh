@@ -17,8 +17,9 @@
 #                                  IPv4 (sin rotar)
 #   omarchy-iprotate.sh --off        apaga WARP y retira el bloqueo IPv4 (la
 #                                  preferencia de exclusiones se conserva)
-#   omarchy-iprotate.sh --setup      prepara desde terminal los archivos del
-#                                  sistema y la regla sudoers (pide sudo una vez)
+#   omarchy-iprotate.sh --setup      instala lo que falte y prepara desde
+#                                  terminal los archivos del sistema y la
+#                                  regla sudoers (pide sudo una vez)
 #   omarchy-iprotate.sh --cleanup    retira la integración del sistema y los
 #                                  lanzadores; lo usa install.sh --uninstall
 #   omarchy-iprotate.sh --v4         no bloquea IPv4 (si el v6 no te funciona)
@@ -3638,6 +3639,7 @@ if [[ "$MODE" == "setup" ]]; then
     mkdir -p "$STATE_DIR" 2>/dev/null || true
     check_rule
     sudo_prime
+    ensure_packages
     say "preparando archivos del sistema..."
     setup_rc=0
     PUT_CHANGED=0
