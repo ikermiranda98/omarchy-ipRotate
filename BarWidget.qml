@@ -19,7 +19,7 @@ import qs.Commons as Commons
 // working connection and red for a failed one.
 BarWidget {
   id: root
-  moduleName: "omarchy-rotate"
+  moduleName: "omarchy-iprotate"
 
   property bool popupOpen: false
   property bool markerPresent: false
@@ -254,7 +254,7 @@ BarWidget {
   implicitHeight: button.implicitHeight
 
   FileView {
-    path: root.stateHome + "/warp-rotate/in-progress"
+    path: root.stateHome + "/omarchy-iprotate/in-progress"
     watchChanges: true
     printErrors: false
     onLoaded: root.updateMarker(text())
@@ -322,10 +322,10 @@ BarWidget {
     onFinished: root.finishLanding()
   }
 
-  // `omarchy-shell omarchy-rotate open|close|toggle|refresh|rotate`
+  // `omarchy-shell omarchy-iprotate open|close|toggle|refresh|rotate`
   // and the shell's summon/hide routing both land here.
   Commons.ShellIpc {
-    target: "omarchy-rotate"
+    target: "omarchy-iprotate"
 
     function open() { root.open() }
     function close() { root.close() }

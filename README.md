@@ -10,10 +10,9 @@ which is only a shortcut that opens the same popup.
 
 This repository **is** the Omarchy plugin: `manifest.json`, the QML files,
 `helper/` and `i18n/` live at the root and are installed as a git-managed
-checkout in `~/.config/omarchy/plugins/omarchy-rotate/`. The old standalone
-`omarchy-rotate.sh` is no longer installed in `~/.local/bin`; it is now the
-bundled engine at `helper/omarchy-rotate.sh` that the widget's Python helper
-drives internally.
+checkout in `~/.config/omarchy/plugins/omarchy-iprotate/`. The bundled engine
+lives at `helper/omarchy-iprotate.sh` and is driven internally by the widget's
+Python helper.
 
 ## What works
 
@@ -41,9 +40,8 @@ drives internally.
   and an expandable short history of recent rotations with success/failure,
   time and old → new egress (or the failure detail). History comes from the
   same log used by the engine.
-- **Rotate IP.** Rotates the WARP egress IP immediately (ignoring the
-  cooldown) and turns WARP on first if it was off. The button spins while the
-  helper works.
+- **Rotate IP.** Rotates the WARP egress IP immediately and turns WARP on
+  first if it was off. The button spins while the helper works.
 - **Turn off.** Shown only while WARP is on; turns WARP off and removes the
   IPv4 block. Both top-bar actions are labeled buttons with icons.
 - **Applications and browsers outside WARP.** Any app from the menu can be
@@ -85,7 +83,8 @@ drives internally.
   translations, and an app-launcher shortcut installed by `install.sh`.
 - **WARP rotation core.** Blocks IPv4 inside the tunnel so egress uses IPv6,
   reconnects in levels, verifies that the egress IP really changed, keeps a
-  watchdog that lifts the block if IPv6 is lost, and honors cooldowns.
+  watchdog that lifts the block if IPv6 is lost, and protects the last-resort
+  re-registration against Cloudflare rate limits.
 - **Hot exclusion.** Uses `cgroup v2` plus `nftables`; excluded apps,
   browsers and plugins leave through the normal connection while the rest of
   the system stays on WARP.
@@ -118,41 +117,40 @@ Or do the two steps yourself:
 
 ```bash
 omarchy plugin add https://github.com/ikermiranda98/omarchy-iprotate --enable --yes
-~/.config/omarchy/plugins/omarchy-rotate/install.sh
+~/.config/omarchy/plugins/omarchy-iprotate/install.sh
 ```
 
 There is no separate daemon or autostart entry: the widget is part of the
 shell, so it starts with the desktop session. The **ipRotate** entry in the app
 launcher is just a shortcut to the popup. Click the planet icon, the launcher
-entry, or run `omarchy-shell omarchy-rotate toggle`.
+entry, or run `omarchy-shell omarchy-iprotate toggle`.
 
 ### Update and remove
 
 ```bash
-~/.config/omarchy/plugins/omarchy-rotate/install.sh              # update
-~/.config/omarchy/plugins/omarchy-rotate/install.sh --uninstall  # remove
+~/.config/omarchy/plugins/omarchy-iprotate/install.sh              # update
+~/.config/omarchy/plugins/omarchy-iprotate/install.sh --uninstall  # remove
 ```
 
-`--uninstall` removes the plugin, its launcher entry and icon, and the legacy
-standalone script, but keeps your WARP state and exclusions in
-`~/.local/state/warp-rotate/`. It asks first; add `--yes` for a script. The
-equivalent manual commands are:
+`--uninstall` removes the plugin, its launcher entry and icon, but keeps your
+WARP state and exclusions in `~/.local/state/omarchy-iprotate/`. It asks first;
+add `--yes` for a script. The equivalent manual commands are:
 
 ```bash
-omarchy plugin update omarchy-rotate --yes
-omarchy plugin remove omarchy-rotate --yes
-rm -f ~/.local/share/applications/omarchy-rotate.desktop \
-      ~/.local/share/icons/hicolor/scalable/apps/omarchy-rotate.svg
+omarchy plugin update omarchy-iprotate --yes
+omarchy plugin remove omarchy-iprotate --yes
+rm -f ~/.local/share/applications/omarchy-iprotate.desktop \
+      ~/.local/share/icons/hicolor/scalable/apps/omarchy-iprotate.svg
 ```
 
 ### From a script or a hotkey
 
 ```bash
-omarchy-shell omarchy-rotate toggle
-omarchy-shell omarchy-rotate open
-omarchy-shell omarchy-rotate close
-omarchy-shell omarchy-rotate refresh
-omarchy-shell omarchy-rotate rotate
+omarchy-shell omarchy-iprotate toggle
+omarchy-shell omarchy-iprotate open
+omarchy-shell omarchy-iprotate close
+omarchy-shell omarchy-iprotate refresh
+omarchy-shell omarchy-iprotate rotate
 ```
 
 ## Engine CLI
@@ -161,16 +159,16 @@ The widget normally calls the bundled engine for you, but it can also be used
 directly for diagnostics or recovery:
 
 ```bash
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --status --json --fast
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --list-apps --json
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --exclude-app <app.desktop>
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --include-app <app.desktop>
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --toggle-app <app.desktop>
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --exclude-plugin <plugin-id>
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --include-plugin <plugin-id>
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --toggle-plugin <plugin-id>
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --exclude-chrome
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --include-chrome
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --status --json --fast
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --list-apps --json
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --exclude-app <app.desktop>
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --include-app <app.desktop>
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --toggle-app <app.desktop>
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --exclude-plugin <plugin-id>
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --include-plugin <plugin-id>
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --toggle-plugin <plugin-id>
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --exclude-chrome
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --include-chrome
 ```
 
 `--list-apps --json` returns both `.desktop` entries and installed plugins with
@@ -181,18 +179,17 @@ family and `excluded`. Chrome's historical IDs
 
 ## Environment variables
 
-The internal engine accepts the same environment variables as before:
+The internal engine accepts these environment variables:
 
 ```bash
-COOLDOWN=300        # seconds between rotations
-DEEP_COOLDOWN=900   # seconds between re-registrations
+DEEP_COOLDOWN=900   # seconds between re-registrations (last-resort guard)
 TRIES=8             # reconnects per level
 TIMEOUT=25          # seconds waiting for "Connected"
 WARP_MTU=1280       # tunnel MTU (1280-1500)
 AUTO_SUDOERS=0      # do not install the sudoers rule automatically
 POST_ROTATE_CMD=    # command to run after rotating
 WARP_HISTORY_MAX=6  # rotations shown in panel history (capped at 20)
-OMARCHY_ROTATE_SCRIPT=/path/omarchy-rotate.sh  # override the helper's bundled engine
+OMARCHY_IPROTATE_SCRIPT=/path/omarchy-iprotate.sh  # override the helper's bundled engine
 OMARCHY_LANGUAGE_FILE=/path/language  # override the language file for app names
 ```
 
@@ -200,16 +197,16 @@ OMARCHY_LANGUAGE_FILE=/path/language  # override the language file for app names
 
 | Path | Contents |
 | --- | --- |
-| `~/.config/omarchy/plugins/omarchy-rotate/` | Git-managed plugin, QML, helper and bundled engine. |
-| `~/.local/state/warp-rotate/` | State, rotation history, Chrome preference, excluded apps/plugins and `.desktop` backups. |
-| `~/.local/state/warp-rotate/excluded-apps` | Generic excluded `.desktop` IDs. |
-| `~/.local/state/warp-rotate/excluded-plugins` | Excluded plugin IDs such as `netmojo.omdrop`. |
-| `~/.local/state/warp-rotate/desktop-backup/` | Backups of user `.desktop` overrides replaced while an app is excluded. |
-| `~/.local/share/warp-rotate/warp-bypass-launch` | Launcher for generic excluded apps. |
-| `~/.local/share/warp-rotate/warp-bypass-browser` | Launcher for excluded Chromium browsers and Flatpak browsers. |
+| `~/.config/omarchy/plugins/omarchy-iprotate/` | Git-managed plugin, QML, helper and bundled engine. |
+| `~/.local/state/omarchy-iprotate/` | State, rotation history, Chrome preference, excluded apps/plugins and `.desktop` backups. |
+| `~/.local/state/omarchy-iprotate/excluded-apps` | Generic excluded `.desktop` IDs. |
+| `~/.local/state/omarchy-iprotate/excluded-plugins` | Excluded plugin IDs such as `netmojo.omdrop`. |
+| `~/.local/state/omarchy-iprotate/desktop-backup/` | Backups of user `.desktop` overrides replaced while an app is excluded. |
+| `~/.local/share/omarchy-iprotate/warp-bypass-launch` | Launcher for generic excluded apps. |
+| `~/.local/share/omarchy-iprotate/warp-bypass-browser` | Launcher for excluded Chromium browsers and Flatpak browsers. |
 | `~/.local/share/applications/google-chrome.desktop` and `com.google.Chrome.desktop` | Chrome overrides when Chrome exclusion is managed. |
 | `~/.local/share/applications/<app>.desktop` | Overrides only for excluded apps and browsers. |
-| `~/.local/share/applications/omarchy-rotate.desktop` | App-launcher shortcut to the widget popup. |
+| `~/.local/share/applications/omarchy-iprotate.desktop` | App-launcher shortcut to the widget popup. |
 | `~/.config/systemd/user/omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf` | User drop-in for Chrome bypass. |
 | `~/.config/systemd/user/<plugin-unit>.d/10-iprotate-bypass.conf` | Drop-in that puts an excluded plugin's user service in `chromebypass.slice` (for Omdrop: `airdrop-receiver.service.d/10-iprotate-bypass.conf`). |
 
@@ -218,9 +215,9 @@ System files applied on demand by the engine:
 - `/etc/nftables.d/warpv6.nft`, `/etc/nftables.d/chromebypass.nft`
 - `/etc/systemd/system/warpv6.service`, `warpv6-watchdog.service`
 - `/etc/systemd/system/chromebypass.service`, `chromebypass-watch.service`
-- `/usr/local/lib/warp-rotate/v6-watchdog.sh`, `chromebypass-watch.sh`
+- `/usr/local/lib/omarchy-iprotate/v6-watchdog.sh`, `chromebypass-watch.sh`
 - `/usr/local/bin/chrome-warp-bypass`
-- `/etc/sudoers.d/warp-rotate`
+- `/etc/sudoers.d/omarchy-iprotate`
 
 Nothing inside `/usr/share/omarchy/` or `/usr/share/omdrop/` is modified, and
 the engine only adds user drop-ins for plugin units in
@@ -229,7 +226,7 @@ the engine only adds user drop-ins for plugin units in
 ## Test the backend alone
 
 ```bash
-cd ~/.config/omarchy/plugins/omarchy-rotate/helper
+cd ~/.config/omarchy/plugins/omarchy-iprotate/helper
 printf '%s\n' '{"cmd":"fast"}' '{"cmd":"apps"}' '{"cmd":"quit"}' \
   | python3 rotate_helper.py
 ```
@@ -240,8 +237,8 @@ The helper speaks one JSON object per line on stdin/stdout. It also accepts
 also be inspected directly while debugging:
 
 ```bash
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --status
-~/.config/omarchy/plugins/omarchy-rotate/helper/omarchy-rotate.sh --status --json --fast
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --status
+~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate.sh --status --json --fast
 ```
 
 ## Development
@@ -251,7 +248,7 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 -m py_compile helper/*.py
 omarchy plugin validate .
 bash -n install.sh
-bash -n helper/omarchy-rotate.sh
+bash -n helper/omarchy-iprotate.sh
 desktop-file-validate packaging/*.desktop
 ```
 
@@ -265,7 +262,7 @@ desktop-entry validation on every push to `main` and on pull requests.
 - The repository is the Omarchy plugin: `manifest.json`, `BarWidget.qml`,
   `Backend.qml`, `Controls.qml`, `helper/` and `i18n/` live at the root.
 - `helper/rotate_helper.py` is a persistent Python process that talks
-  newline-delimited JSON to QML and runs `helper/omarchy-rotate.sh` with
+  newline-delimited JSON to QML and runs `helper/omarchy-iprotate.sh` with
   `WARP_ROTATE_NO_TTY=1` (no terminal prompts). It validates and normalizes
   app/plugin entries, including `kind`, `icon` and browser family.
 - Fast status refreshes every few seconds; full status with egress probes and
@@ -282,7 +279,7 @@ desktop-entry validation on every push to `main` and on pull requests.
   the machine does not lose connectivity.
 - Forces WARP reconnects in levels and confirms the IPv6 egress address really
   changed.
-- State and history live in `~/.local/state/warp-rotate/`; the panel reads
+- State and history live in `~/.local/state/omarchy-iprotate/`; the panel reads
   the last rotations from `history.log` and the last-rotation timestamp from
   `last-rotate`.
 
@@ -308,7 +305,7 @@ desktop-entry validation on every push to `main` and on pull requests.
   when WARP recreates its firewall on connect or reload.
 - Disabling the last exclusion removes the tables and rules; apps return to
   WARP with the current IP without reconnecting.
-- Generic app state lives in `~/.local/state/warp-rotate/excluded-apps`;
+- Generic app state lives in `~/.local/state/omarchy-iprotate/excluded-apps`;
   Chrome keeps its own preference in `chrome-bypass` (`on`/`off`).
 
 ### Plugin exclusion (Omdrop and other Omarchy plugins)
@@ -333,9 +330,9 @@ desktop-entry validation on every push to `main` and on pull requests.
   Open the panel and press Rotate IP to connect and rotate, or check
   `warp-cli --accept-tos status`.
 - **No ipRotate entry in the app launcher:** run
-  `~/.config/omarchy/plugins/omarchy-rotate/install.sh`. The entry is only a
+  `~/.config/omarchy/plugins/omarchy-iprotate/install.sh`. The entry is only a
   shortcut; the widget itself loads with the shell at login.
-- **Widget missing after installing:** run `omarchy plugin enable omarchy-rotate`
+- **Widget missing after installing:** run `omarchy plugin enable omarchy-iprotate`
   and `omarchy-shell shell rescanPlugins`, or restart the shell with
   `omarchy restart shell`.
 - **Apps still go through WARP:** verify the app id with the panel search and
@@ -349,9 +346,9 @@ desktop-entry validation on every push to `main` and on pull requests.
   `--install-sudoers`; the panel's helper runs non-interactively and cannot
   install the limited sudoers rule from the popup.
 - **QML errors:** check
-  `journalctl --user -u omarchy-shell` or the shell log for `omarchy-rotate`.
+  `journalctl --user -u omarchy-shell` or the shell log for `omarchy-iprotate`.
 - **State looks stuck:** status and history are under
-  `~/.local/state/warp-rotate/`; removing the state directory resets
+  `~/.local/state/omarchy-iprotate/`; removing the state directory resets
   preferences without touching system files.
 
 ## License

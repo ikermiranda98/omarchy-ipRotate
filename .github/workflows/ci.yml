@@ -28,7 +28,7 @@ jobs:
           python3 -m json.tool i18n/en.json >/dev/null
           python3 -m json.tool i18n/es.json >/dev/null
           bash -n install.sh
-          bash -n helper/omarchy-rotate.sh
+          bash -n helper/omarchy-iprotate.sh
 
       - name: Validate desktop entries
         run: |

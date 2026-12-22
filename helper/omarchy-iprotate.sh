@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# omarchy-rotate — rota la IP de salida de WARP. Sin argumentos hace todo.
+# omarchy-iprotate — rota la IP de salida de WARP. Sin argumentos hace todo.
 #
 # Pensado para Omarchy (Arch + Hyprland), pero vale en cualquier Arch.
 # Se ejecuta como tu usuario (pedirá sudo), nunca como root.
@@ -11,36 +11,35 @@
 # IPv4 en vez de dejarte sin red.
 #
 # Uso:
-#   omarchy-rotate.sh              prepara, comprueba y rota (pregunta por Chrome)
-#   omarchy-rotate.sh --status     resumen y diagnóstico (no cambia nada)
-#   omarchy-rotate.sh --on         enciende WARP y vuelve a poner el bloqueo
+#   omarchy-iprotate.sh              prepara, comprueba y rota (pregunta por Chrome)
+#   omarchy-iprotate.sh --status     resumen y diagnóstico (no cambia nada)
+#   omarchy-iprotate.sh --on         enciende WARP y vuelve a poner el bloqueo
 #                                  IPv4 (sin rotar)
-#   omarchy-rotate.sh --off        apaga WARP y retira el bloqueo IPv4 (la
+#   omarchy-iprotate.sh --off        apaga WARP y retira el bloqueo IPv4 (la
 #                                  preferencia de exclusiones se conserva)
-#   omarchy-rotate.sh --force      ignora el enfriamiento entre rotaciones
-#   omarchy-rotate.sh --v4         no bloquea IPv4 (si el v6 no te funciona)
-#   omarchy-rotate.sh --status --json   estado legible por la app (--fast evita
+#   omarchy-iprotate.sh --v4         no bloquea IPv4 (si el v6 no te funciona)
+#   omarchy-iprotate.sh --status --json   estado legible por la app (--fast evita
 #                                  sondear la red para refrescos locales)
-#   omarchy-rotate.sh --list-apps --json
+#   omarchy-iprotate.sh --list-apps --json
 #                                  lista las apps visibles y si están excluidas
-#   omarchy-rotate.sh --exclude-app <id.desktop>
-#   omarchy-rotate.sh --include-app <id.desktop>
-#   omarchy-rotate.sh --toggle-app <id.desktop>
+#   omarchy-iprotate.sh --exclude-app <id.desktop>
+#   omarchy-iprotate.sh --include-app <id.desktop>
+#   omarchy-iprotate.sh --toggle-app <id.desktop>
 #                                  excluye o devuelve una app a WARP en caliente
 #                                  (Chrome incluido)
-#   omarchy-rotate.sh --exclude-plugin <id>
-#   omarchy-rotate.sh --include-plugin <id>
-#   omarchy-rotate.sh --toggle-plugin <id>
+#   omarchy-iprotate.sh --exclude-plugin <id>
+#   omarchy-iprotate.sh --include-plugin <id>
+#   omarchy-iprotate.sh --toggle-plugin <id>
 #                                  excluye o devuelve un plugin de Omarchy (p. ej.
 #                                  netmojo.omdrop) a WARP en caliente
-#   omarchy-rotate.sh --exclude-chrome | --chrome-out
+#   omarchy-iprotate.sh --exclude-chrome | --chrome-out
 #                                  excluye Chrome de WARP/rotación en caliente y
 #                                  sale sin rotar
-#   omarchy-rotate.sh --include-chrome | --chrome-in
+#   omarchy-iprotate.sh --include-chrome | --chrome-in
 #                                  devuelve Chrome a WARP en caliente y sale sin
 #                                  rotar
-#   omarchy-rotate.sh --quiet      sin salida por pantalla
-#   omarchy-rotate.sh --install-sudoers
+#   omarchy-iprotate.sh --quiet      sin salida por pantalla
+#   omarchy-iprotate.sh --install-sudoers
 #                                  permite rotar sin contraseña (solo los comandos
 #                                  que usa el script); --remove-sudoers lo quita.
 #                                  No hace falta: la primera vez que lo ejecutas
@@ -52,7 +51,6 @@
 # sin rotar. Con --quiet o sin terminal usa el estado guardado.
 #
 # Ajustes por variable de entorno (raramente necesarios):
-#   COOLDOWN=300        segundos mínimos entre rotaciones
 #   DEEP_COOLDOWN=900   segundos mínimos entre re-registros
 #   TRIES=8             reconexiones por nivel
 #   TIMEOUT=25          segundos máximos esperando "Connected"
@@ -70,7 +68,6 @@ WAIT="${WAIT:-2}"
 TIMEOUT="${TIMEOUT:-25}"
 CLI_TIMEOUT="${CLI_TIMEOUT:-20}"
 RETRY_BACKOFF="${RETRY_BACKOFF:-2}"
-COOLDOWN="${COOLDOWN:-300}"
 DEEP_COOLDOWN="${DEEP_COOLDOWN:-900}"
 REUSE_TTL="${REUSE_TTL:-86400}"
 RATE_LIMIT_COOLDOWN="${RATE_LIMIT_COOLDOWN:-3600}"
@@ -79,7 +76,6 @@ WARP_MTU="${WARP_MTU:-1280}"
 TRACE="${TRACE:-https://www.cloudflare.com/cdn-cgi/trace}"
 TRACE_FALLBACK="${TRACE_FALLBACK:-1}"
 TRACE_TIMEOUT="${TRACE_TIMEOUT:-6}"
-FORCE="${FORCE:-0}"
 FORCE_V6="${FORCE_V6:-1}"
 QUIET="${QUIET:-0}"
 AUTO_SUDOERS="${AUTO_SUDOERS:-1}"
@@ -92,9 +88,9 @@ NFT_FILE="${WARP_NFT_FILE:-/etc/nftables.d/warpv6.nft}"
 UNIT_DIR="${WARP_UNIT_DIR:-/etc/systemd/system}"
 NFT_UNIT="warpv6.service"
 WATCHDOG_UNIT="warpv6-watchdog.service"
-WATCHDOG_BIN="${WARP_WATCHDOG_BIN:-/usr/local/lib/warp-rotate/v6-watchdog.sh}"
+WATCHDOG_BIN="${WARP_WATCHDOG_BIN:-/usr/local/lib/omarchy-iprotate/v6-watchdog.sh}"
 DOWN_FLAG="${WARP_DOWN_FLAG:-/run/warpv6-down}"
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/warp-rotate"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-iprotate"
 HISTORY="$STATE_DIR/history.log"
 MARKER="$STATE_DIR/in-progress"
 PREFIX_FILE="$STATE_DIR/used-prefixes"
@@ -102,8 +98,8 @@ LAST_FILE="$STATE_DIR/last-rotate"
 RESULT_FILE="$STATE_DIR/last-result"
 RULE_SUM_FILE="$STATE_DIR/sudoers.sum"
 RULE_OFF_FILE="$STATE_DIR/sudoers-off"
-LOCKFILE="${XDG_RUNTIME_DIR:-/tmp}/warp-rotate.lock"
-SUDOERS_FILE="${WARP_SUDOERS_FILE:-/etc/sudoers.d/warp-rotate}"
+LOCKFILE="${XDG_RUNTIME_DIR:-/tmp}/omarchy-iprotate.lock"
+SUDOERS_FILE="${WARP_SUDOERS_FILE:-/etc/sudoers.d/omarchy-iprotate}"
 
 # Exclusión de navegadores Chromium (Chrome, Chromium, Brave, Edge, Vivaldi,
 # Opera, también Beta/Dev/Canary y Flatpak): su lanzador los mantiene en
@@ -119,7 +115,7 @@ CHROME_NFT_TABLE="chrome_bypass"
 CHROME_NFT_FILE="${WARP_CHROME_NFT_FILE:-/etc/nftables.d/chromebypass.nft}"
 CHROME_BYPASS_UNIT="chromebypass.service"
 CHROME_WATCH_UNIT="chromebypass-watch.service"
-CHROME_WATCH_BIN="${WARP_CHROME_WATCH_BIN:-/usr/local/lib/warp-rotate/chromebypass-watch.sh}"
+CHROME_WATCH_BIN="${WARP_CHROME_WATCH_BIN:-/usr/local/lib/omarchy-iprotate/chromebypass-watch.sh}"
 CHROME_WRAPPER="${WARP_CHROME_WRAPPER:-/usr/local/bin/chrome-warp-bypass}"
 CHROME_REAL="${WARP_CHROME_REAL:-/usr/bin/google-chrome-stable}"
 CHROME_MARK="0x100cf"
@@ -134,9 +130,9 @@ CHROME_PREWARM_DROPIN="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/omarchy-br
 APPS_STATE_FILE="$STATE_DIR/excluded-apps"
 APPS_DESKTOP_DIR="$CHROME_DESKTOP_DIR"
 APPS_BACKUP_DIR="$STATE_DIR/desktop-backup"
-APPS_WRAPPER="${WARP_APP_WRAPPER:-${XDG_DATA_HOME:-$HOME/.local/share}/warp-rotate/warp-bypass-launch}"
-APPS_BROWSER_WRAPPER="${WARP_BROWSER_WRAPPER:-${XDG_DATA_HOME:-$HOME/.local/share}/warp-rotate/warp-bypass-browser}"
-APPS_DESKTOP_MARK="# Managed by omarchy-rotate: warp-bypass"
+APPS_WRAPPER="${WARP_APP_WRAPPER:-${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-iprotate/warp-bypass-launch}"
+APPS_BROWSER_WRAPPER="${WARP_BROWSER_WRAPPER:-${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-iprotate/warp-bypass-browser}"
+APPS_DESKTOP_MARK="# Managed by omarchy-iprotate: warp-bypass"
 
 # Exclusión de plugins de Omarchy (por ejemplo Omdrop): se mueven sus procesos
 # a chromebypass.slice y se añade un drop-in de systemd a sus unidades de
@@ -145,8 +141,8 @@ PLUGIN_STATE_FILE="$STATE_DIR/excluded-plugins"
 PLUGIN_DIRS=("${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins")
 PLUGIN_UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 PLUGIN_DROPIN_NAME="10-iprotate-bypass.conf"
-PLUGIN_DROPIN_MARK="# Managed by omarchy-rotate: plugin bypass"
-PLUGIN_STATE_MARK="# Managed by omarchy-rotate"
+PLUGIN_DROPIN_MARK="# Managed by omarchy-iprotate: plugin bypass"
+PLUGIN_STATE_MARK="# Managed by omarchy-iprotate"
 
 # Si Chrome no está en la ruta histórica, buscar el binario habitual en PATH.
 if [[ -z "${WARP_CHROME_REAL:-}" && ! -x "$CHROME_REAL" ]]; then
@@ -310,7 +306,6 @@ while (($#)); do
             (($# >= 2)) || die "falta el id del plugin para --toggle-plugin"
             PLUGIN_ID_ARG="$2"; shift
             ;;
-        --force) FORCE=1 ;;
         --v4) FORCE_V6=0 ;;
         --install-sudoers) MODE="install-sudoers" ;;
         --remove-sudoers) MODE="remove-sudoers" ;;
@@ -330,12 +325,12 @@ validate_config() {
         [[ "$val" =~ ^[0-9]+$ ]] && ((10#$val > 0)) || die "$v debe ser un entero mayor que 0 (vale '$val')"
         printf -v "$v" '%d' "$((10#$val))"
     done
-    for v in WAIT RETRY_BACKOFF COOLDOWN DEEP_COOLDOWN REUSE_TTL RATE_LIMIT_COOLDOWN; do
+    for v in WAIT RETRY_BACKOFF DEEP_COOLDOWN REUSE_TTL RATE_LIMIT_COOLDOWN; do
         val="${!v}"
         [[ "$val" =~ ^[0-9]+$ ]] || die "$v debe ser un entero mayor o igual que 0 (vale '$val')"
         printf -v "$v" '%d' "$((10#$val))"
     done
-    for v in FORCE FORCE_V6 QUIET TRACE_FALLBACK AUTO_SUDOERS; do
+    for v in FORCE_V6 QUIET TRACE_FALLBACK AUTO_SUDOERS; do
         [[ "${!v}" == "0" || "${!v}" == "1" ]] || die "$v debe ser 0 o 1 (vale '${!v}')"
     done
     ((WARP_MTU >= 1280 && WARP_MTU <= 1500)) || die "WARP_MTU debe estar entre 1280 y 1500 (vale '$WARP_MTU')"
@@ -514,7 +509,7 @@ UNIT
 watchdog_content() {
     cat <<WD
 #!/usr/bin/env bash
-# Generado por warp-rotate: retira el bloqueo IPv4 del túnel si se cae el
+# Generado por omarchy-iprotate: retira el bloqueo IPv4 del túnel si se cae el
 # IPv6 (para no dejarte sin red) y lo vuelve a poner cuando vuelve.
 set -u
 TABLE=$(printf '%q' "$NFT_TABLE")
@@ -539,13 +534,13 @@ while :; do
         fails=0
         if [[ -e "\$FLAG" ]] && { has_table || nft -f "\$FILE" >/dev/null 2>&1; }; then
             rm -f "\$FLAG"
-            logger -t warp-rotate "v6 recuperado: bloqueo v4 reaplicado" 2>/dev/null || true
+            logger -t omarchy-iprotate "v6 recuperado: bloqueo v4 reaplicado" 2>/dev/null || true
         fi
     else
         fails=\$((fails + 1))
         if ((fails >= 3)) && has_table && nft delete table ip "\$TABLE" >/dev/null 2>&1; then
             touch "\$FLAG"
-            logger -t warp-rotate "v6 caído: bloqueo v4 retirado" 2>/dev/null || true
+            logger -t omarchy-iprotate "v6 caído: bloqueo v4 retirado" 2>/dev/null || true
         fi
     fi
     n=\$((n + 1))
@@ -695,7 +690,7 @@ NFT
 chrome_watch_content() {
     cat <<'WATCH'
 #!/usr/bin/env bash
-# Generado por omarchy-rotate.sh. Mantiene las reglas de permiso de Chrome en
+# Generado por omarchy-iprotate.sh. Mantiene las reglas de permiso de Chrome en
 # la tabla nft de WARP, que warp-svc borra y vuelve a crear al conectar o
 # recargar su firewall. Solo toca reglas con nuestros comentarios.
 set -u
@@ -824,7 +819,7 @@ UNIT
 chrome_wrapper_content() {
     cat <<WRAP
 #!/bin/sh
-# Generado por omarchy-rotate.sh. Mantiene Chrome dentro de chromebypass.slice
+# Generado por omarchy-iprotate.sh. Mantiene Chrome dentro de chromebypass.slice
 # reservando el nombre de la scope que Chrome intenta crear al arrancar para
 # que systemd no se lo lleve a app.slice. La exclusión se activa o desactiva
 # solo con la tabla nft chrome_bypass; este lanzador no cambia.
@@ -1275,7 +1270,7 @@ app_id_is_chrome() {
 app_wrapper_content() {
     cat <<'WRAP'
 #!/bin/sh
-# Generado por omarchy-rotate.sh. Lanza la app dentro de chromebypass.slice
+# Generado por omarchy-iprotate.sh. Lanza la app dentro de chromebypass.slice
 # para que la tabla nft chrome_bypass la excluya de WARP.
 [ "${1:-}" = "--" ] && shift
 [ "$#" -gt 0 ] || exit 2
@@ -1287,7 +1282,7 @@ WRAP
 browser_wrapper_content() {
     cat <<'WRAP'
 #!/bin/sh
-# Generado por omarchy-rotate.sh. Lanza un navegador Chromium (o su Flatpak)
+# Generado por omarchy-iprotate.sh. Lanza un navegador Chromium (o su Flatpak)
 # dentro de chromebypass.slice reservando la misma scope que el navegador
 # intentaría crear al arrancar, para que systemd no se lo lleve a app.slice.
 prefix="${1:-}"
@@ -2777,9 +2772,9 @@ sudoers_content() {
     user="$(id -un)"
     sudoers_cmds
     cmds=("${SUDOERS_CMDS[@]}")
-    printf '# Generado por omarchy-rotate --install-sudoers. Deja a %s ejecutar sin\n' "$user"
-    printf '# contraseña solo los comandos que usa omarchy-rotate.sh al rotar.\n'
-    printf '# Para quitarlo: omarchy-rotate.sh --remove-sudoers\n'
+    printf '# Generado por omarchy-iprotate --install-sudoers. Deja a %s ejecutar sin\n' "$user"
+    printf '# contraseña solo los comandos que usa omarchy-iprotate.sh al rotar.\n'
+    printf '# Para quitarlo: omarchy-iprotate.sh --remove-sudoers\n'
     printf 'Cmnd_Alias WARP_ROTATE = \\\n'
     local i n=${#cmds[@]}
     for ((i = 0; i < n; i++)); do
@@ -2857,7 +2852,7 @@ install_sudoers() {
     if rule_works; then
         rule_sum >"$RULE_SUM_FILE" 2>/dev/null || true
         rm -f "$RULE_OFF_FILE" 2>/dev/null || true
-        say "listo: omarchy-rotate ya no pide contraseña al rotar"
+        say "listo: omarchy-iprotate ya no pide contraseña al rotar"
     else
         say "aviso: regla instalada pero sudo no la aplica; ¿falta '@includedir /etc/sudoers.d' en /etc/sudoers?"
     fi
@@ -2912,7 +2907,7 @@ sudo_prime() {
         return 0
     fi
     [[ -t 0 ]] || return 0
-    say "omarchy-rotate necesita sudo (bloqueo IPv4, MTU y cortar conexiones viejas):"
+    say "omarchy-iprotate necesita sudo (bloqueo IPv4, MTU y cortar conexiones viejas):"
     sudo -v || say "aviso: sin sudo; sigo con lo que se pueda hacer sin él"
 }
 
@@ -3026,19 +3021,6 @@ last_rotate() {
     local last; last="$(cat "$LAST_FILE" 2>/dev/null || echo 0)"
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
     echo "$last"
-}
-
-cooldown_ok() {
-    [[ "$FORCE" == "1" ]] && return 0
-    ((COOLDOWN > 0)) || return 0
-    local last now
-    last="$(last_rotate)"
-    now="$(date +%s)"
-    if ((now - last < COOLDOWN)); then
-        say "ya rotaste hace poco; faltan $(((COOLDOWN - (now - last) + 59) / 60)) min (--force para saltar)"
-        return 1
-    fi
-    return 0
 }
 
 # --------------------------------------------------------------- rotación
@@ -3324,7 +3306,7 @@ list_apps_mode() {
             meta="$(manifest_metadata "$entry")"
             IFS=$'\t' read -r pid pname pdesc <<<"$meta"
             valid_plugin_id "$pid" || continue
-            [[ "$pid" == "omarchy-rotate" ]] && continue
+            [[ "$pid" == "omarchy-iprotate" ]] && continue
             [[ -z "${plugin_seen[$pid]:-}" ]] || continue
             plugin_seen[$pid]=1
             plugin_needles "$pid"
@@ -3425,10 +3407,6 @@ if [[ "$MODE" == "status" ]]; then
     last_fail_line="$(grep -E '\] fail' "$HISTORY" 2>/dev/null | tail -n1 || true)"
     last_epoch="$(last_rotate)"
     now_epoch="$(date +%s)"
-    cooldown_left=0
-    if ((last_epoch > 0 && COOLDOWN > 0 && now_epoch - last_epoch < COOLDOWN)); then
-        cooldown_left=$((COOLDOWN - (now_epoch - last_epoch)))
-    fi
     if ((JSON_OUT)); then
         block_active_json="null"
         if ((bst == 0)); then block_active_json=true
@@ -3451,7 +3429,7 @@ if [[ "$MODE" == "status" ]]; then
             [[ -n "$plugins_json" ]] && plugins_json+=","
             plugins_json+="\"$(json_escape "$plugin_entry")\""
         done
-        printf '{"service_active":%s,"warp_state":"%s","warp_connected":%s,"v4_block":"%s","v4_block_active":%s,"watchdog_active":%s,"v6_down":%s,"egress_v4":"%s","egress_v6":"%s","chrome_excluded":%s,"apps_excluded":[%s],"plugins_excluded":[%s],"excluded_count":%d,"any_excluded":%s,"bypass_table":"%s","bypass_table_active":%s,"bypass_enabled":%s,"bypass_active":%s,"bypass_watch_active":%s,"chrome_wrapper_installed":%s,"chrome_pids_outside":%d,"mtu":%s,"last_rotate":%d,"cooldown_remaining":%d,"last_ok":"%s","last_fail":"%s","history":%s,"fast":%s}\n' \
+        printf '{"service_active":%s,"warp_state":"%s","warp_connected":%s,"v4_block":"%s","v4_block_active":%s,"watchdog_active":%s,"v6_down":%s,"egress_v4":"%s","egress_v6":"%s","chrome_excluded":%s,"apps_excluded":[%s],"plugins_excluded":[%s],"excluded_count":%d,"any_excluded":%s,"bypass_table":"%s","bypass_table_active":%s,"bypass_enabled":%s,"bypass_active":%s,"bypass_watch_active":%s,"chrome_wrapper_installed":%s,"chrome_pids_outside":%d,"mtu":%s,"last_rotate":%d,"last_ok":"%s","last_fail":"%s","history":%s,"fast":%s}\n' \
             "$(json_bool "$svc_active")" "$(json_escape "$raw_st")" \
             "$( [[ "$raw_st" == "connected" ]] && echo true || echo false )" \
             "$(json_escape "$blq")" "$block_active_json" "$(json_bool "$wd_active")" \
@@ -3461,7 +3439,7 @@ if [[ "$MODE" == "status" ]]; then
             "$(json_escape "$ctab")" "$bypass_active_json" "$(json_bool "$cunit_enabled")" \
             "$(json_bool "$cunit_active")" "$(json_bool "$cwatch_active")" \
             "$(json_bool "$cwrap_installed")" "$ch_out" "$mtu_json" \
-            "$last_epoch" "$cooldown_left" "$(json_escape "$last_ok_line")" \
+            "$last_epoch" "$(json_escape "$last_ok_line")" \
             "$(json_escape "$last_fail_line")" "$history_json" "$(json_bool "$FAST")"
         exit 0
     fi
@@ -3495,7 +3473,7 @@ if [[ "$MODE" == "remove-sudoers" ]]; then
         exit 0
     fi
     sudo rm -f "$SUDOERS_FILE" || die "no pude borrar $SUDOERS_FILE"
-    say "regla borrada: omarchy-rotate vuelve a pedir contraseña (no se volverá a instalar sola)"
+    say "regla borrada: omarchy-iprotate vuelve a pedir contraseña (no se volverá a instalar sola)"
     exit 0
 fi
 
@@ -3632,7 +3610,6 @@ if ((CHROME_TOGGLE_ONLY)); then
     fi
     exit 0
 fi
-cooldown_ok || exit 0
 
 check_rule
 sudo_prime

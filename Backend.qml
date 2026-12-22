@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell.Io
 
 // Front end for helper/rotate_helper.py: one long-lived Python process that
-// runs the local omarchy-rotate.sh and speaks newline-delimited JSON with us.
+// runs the local omarchy-iprotate.sh and speaks newline-delimited JSON with us.
 Item {
   id: root
 
@@ -101,7 +101,7 @@ Item {
       onRead: function(line) { root.handleLine(line) }
     }
     stderr: SplitParser {
-      onRead: function(line) { console.log("omarchy-rotate helper:", line) }
+      onRead: function(line) { console.log("omarchy-iprotate helper:", line) }
     }
     onExited: function(exitCode) {
       root.busy = false

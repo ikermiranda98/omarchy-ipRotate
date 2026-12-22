@@ -43,7 +43,7 @@ class RotatingMarkerTests(unittest.TestCase):
     def test_marker_freshness_controls_rotating_state(self):
         with tempfile.TemporaryDirectory() as raw:
             state = pathlib.Path(raw) / "state"
-            marker = state / "warp-rotate" / "in-progress"
+            marker = state / "omarchy-iprotate" / "in-progress"
             marker.parent.mkdir(parents=True)
             with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(state)}, clear=False):
                 runner = rotate_helper.Runner()
@@ -66,7 +66,7 @@ class RotationResultTests(unittest.TestCase):
     def test_last_rotate_and_result_files_are_parsed(self):
         with tempfile.TemporaryDirectory() as raw:
             state = pathlib.Path(raw) / "state"
-            folder = state / "warp-rotate"
+            folder = state / "omarchy-iprotate"
             folder.mkdir(parents=True)
             with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(state)}, clear=False):
                 runner = rotate_helper.Runner()
@@ -95,7 +95,7 @@ class RotationEventLoopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             tmp = pathlib.Path(raw)
             state = tmp / "state"
-            folder = state / "warp-rotate"
+            folder = state / "omarchy-iprotate"
             folder.mkdir(parents=True)
             dummy = tmp / "dummy.sh"
             dummy.write_text(
@@ -164,9 +164,9 @@ class RotationEventLoopTests(unittest.TestCase):
 
 class ScriptDiscoveryTests(unittest.TestCase):
     def test_bundled_engine_is_found(self):
-        bundled = ROOT / "helper" / "omarchy-rotate.sh"
+        bundled = ROOT / "helper" / "omarchy-iprotate.sh"
         with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("OMARCHY_ROTATE_SCRIPT", None)
+            os.environ.pop("OMARCHY_IPROTATE_SCRIPT", None)
             self.assertEqual(pathlib.Path(rotate_helper.Runner().find_script()), bundled)
 
     def test_explicit_script_wins(self):

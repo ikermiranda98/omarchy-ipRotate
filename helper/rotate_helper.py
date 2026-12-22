@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""rotate_helper — backend for the omarchy-rotate Omarchy bar widget.
+"""rotate_helper — backend for the omarchy-iprotate Omarchy bar widget.
 
 The widget starts this long-lived process and talks newline-delimited JSON on
 stdin/stdout. It never asks the user for commands: WARP actions invoke the
-bundled helper/omarchy-rotate.sh with an argv list (no shell).
+bundled helper/omarchy-iprotate.sh with an argv list (no shell).
 
 Commands (one JSON object per line):
 
@@ -12,7 +12,7 @@ Commands (one JSON object per line):
   {"cmd":"refresh"}                      full status (with egress) + app list
   {"cmd":"fast"}                         local fast status, no network probes
   {"cmd":"apps"}                         reload the app list
-  {"cmd":"rotate"}                       force a WARP IP rotation
+  {"cmd":"rotate"}                       rotate the WARP egress IP
   {"cmd":"power","on":true|false}        turn WARP on or off
   {"cmd":"set-app","app":"x.desktop","excluded":true|false}
   {"cmd":"set-plugin","plugin":"netmojo.omdrop","excluded":true|false}
@@ -20,7 +20,7 @@ Commands (one JSON object per line):
 
 Events:
 
-  {"event":"hello","version":"...","script":"/path/helper/omarchy-rotate.sh"}
+  {"event":"hello","version":"...","script":"/path/helper/omarchy-iprotate.sh"}
   {"event":"status","fast":bool,"data":{...}}
   {"event":"apps","items":[...]}
   {"event":"busy","active":bool,"action":"..."}
@@ -141,19 +141,17 @@ class Runner:
         candidates = []
         if self.explicit_script:
             candidates.append(self.explicit_script)
-        env_script = os.environ.get("OMARCHY_ROTATE_SCRIPT")
+        env_script = os.environ.get("OMARCHY_IPROTATE_SCRIPT")
         if env_script:
             candidates.append(env_script)
         helper_dir = Path(__file__).resolve().parent
-        bundled_script = helper_dir / "omarchy-rotate.sh"
-        plugin_script = helper_dir.parent / "omarchy-rotate.sh"
-        legacy_script = Path.home() / ".local/bin/omarchy-rotate.sh"
+        bundled_script = helper_dir / "omarchy-iprotate.sh"
+        plugin_script = helper_dir.parent / "omarchy-iprotate.sh"
         candidates.extend([
             str(bundled_script),
             str(plugin_script),
-            str(legacy_script),
         ])
-        which = shutil.which("omarchy-rotate.sh")
+        which = shutil.which("omarchy-iprotate.sh")
         if which:
             candidates.append(which)
         for raw in candidates:
@@ -185,7 +183,7 @@ class Runner:
 
     def state_dir(self) -> Path:
         state_home = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
-        return state_home / "warp-rotate"
+        return state_home / "omarchy-iprotate"
 
     def rotating_active(self) -> bool:
         """True while the shared rotation marker is present and fresh."""
@@ -404,7 +402,7 @@ class Runner:
                 emit(event="apps", items=apps)
         elif cmd == "rotate":
             before = self.rotation_result()
-            self.run_action("rotate", ["--force"])
+            self.run_action("rotate", [])
             if self.rotation_result() == before:
                 emit(event="rotation", ok=False, at=int(time.time()))
         elif cmd == "power":
@@ -464,7 +462,7 @@ class LineReader:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--script", default=None, help="path to helper/omarchy-rotate.sh")
+    parser.add_argument("--script", default=None, help="path to helper/omarchy-iprotate.sh")
     args = parser.parse_args()
 
     runner = Runner(args.script)

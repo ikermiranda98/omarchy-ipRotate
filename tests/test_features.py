@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-ENGINE = ROOT / "helper" / "omarchy-rotate.sh"
+ENGINE = ROOT / "helper" / "omarchy-iprotate.sh"
 sys.path.insert(0, str(ROOT / "helper"))
 
 import rotate_helper  # noqa: E402
@@ -95,7 +95,7 @@ class EngineCase(unittest.TestCase):
 class HistoryTests(EngineCase):
     def test_rotation_history_parses_newest_first_and_extracts_egress(self):
         self.write(
-            "state/warp-rotate/history.log",
+            "state/omarchy-iprotate/history.log",
             "\n".join([
                 "[2026-12-19 10:00:00] on ",
                 "[2026-12-19 10:01:00] ok nivel=2 eg=2001:db8::1->2001:db8::2",
@@ -143,7 +143,7 @@ class HistoryTests(EngineCase):
         lines = [
             f"[2026-12-19 10:{i:02d}:00] ok nivel=1 eg=::1->::{i}" for i in range(25)
         ]
-        self.write("state/warp-rotate/history.log", "\n".join(lines) + "\n")
+        self.write("state/omarchy-iprotate/history.log", "\n".join(lines) + "\n")
         default = json.loads(self.bash("rotation_history_json").stdout)
         self.assertEqual(len(default), 6)
         self.assertEqual(default[0]["time"], "2026-12-19 10:24:00")
@@ -246,7 +246,7 @@ class LanguageTests(EngineCase):
             f"ExecStart=/bin/sh -c 'echo {plugin_dir}'\n",
         )
 
-        state = self.tmp / "state" / "warp-rotate"
+        state = self.tmp / "state" / "omarchy-iprotate"
         state.mkdir(parents=True)
         (state / "chrome-bypass").write_text("on\n", encoding="utf-8")
         (state / "excluded-apps").write_text("brave.desktop\n", encoding="utf-8")
@@ -424,9 +424,9 @@ class BrowserTests(EngineCase):
         self.assertEqual(lines[0], "cmd=/usr/bin/brave")
         self.assertEqual(lines[1], "prefix=env FOO=bar /usr/bin/brave")
         self.assertEqual(lines[2], "family=brave-stable")
-        self.assertEqual(lines[3], "# Managed by omarchy-rotate: warp-bypass")
+        self.assertEqual(lines[3], "# Managed by omarchy-iprotate: warp-bypass")
         self.assertIn(
-            "Exec=" + str(self.tmp / "data" / "warp-rotate" / "warp-bypass-browser")
+            "Exec=" + str(self.tmp / "data" / "omarchy-iprotate" / "warp-bypass-browser")
             + " app-com.brave.Browser -- env FOO=bar /usr/bin/brave --profile-directory=Default %U",
             out,
         )
@@ -503,7 +503,7 @@ class PluginTests(EngineCase):
         ).stdout
         lines = out.splitlines()
         self.assertEqual(lines[0], "units=acme-example.service")
-        self.assertIn("Managed by omarchy-rotate: plugin bypass", lines[1])
+        self.assertIn("Managed by omarchy-iprotate: plugin bypass", lines[1])
         self.assertEqual(lines[2], "# plugin: acme.example")
         self.assertEqual(lines[3], "[Service]")
         self.assertEqual(lines[4], "Slice=chromebypass.slice")

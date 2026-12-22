@@ -11,15 +11,15 @@ STUB = """\
 set -euo pipefail
 case "${1:-} ${2:-}" in
   "plugin add")
-    target="$XDG_CONFIG_HOME/omarchy/plugins/omarchy-rotate"
+    target="$XDG_CONFIG_HOME/omarchy/plugins/omarchy-iprotate"
     mkdir -p "$(dirname "$target")"
     cp -a "$REPO_SRC" "$target"
     rm -rf "$target/.git"
-    echo "Added omarchy-rotate"
+    echo "Added omarchy-iprotate"
     ;;
   "plugin list")
-    if [[ -f "$XDG_CONFIG_HOME/omarchy/plugins/omarchy-rotate/manifest.json" ]]; then
-      printf '[{"id":"omarchy-rotate","enabled":true}]\\n'
+    if [[ -f "$XDG_CONFIG_HOME/omarchy/plugins/omarchy-iprotate/manifest.json" ]]; then
+      printf '[{"id":"omarchy-iprotate","enabled":true}]\\n'
     else
       printf '[]\\n'
     fi
@@ -60,15 +60,15 @@ class FreshInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             temp = pathlib.Path(raw)
             self.run_installer(temp)
-            state = temp / "state" / "warp-rotate"
+            state = temp / "state" / "omarchy-iprotate"
             self.assertEqual((state / "chrome-bypass").read_text(encoding="utf-8").strip(), "off")
             self.assertEqual((state / "excluded-apps").read_bytes(), b"")
-            self.assertTrue((temp / "data" / "applications" / "omarchy-rotate.desktop").is_file())
+            self.assertTrue((temp / "data" / "applications" / "omarchy-iprotate.desktop").is_file())
 
     def test_existing_exclusion_preferences_are_preserved(self):
         with tempfile.TemporaryDirectory() as raw:
             temp = pathlib.Path(raw)
-            state = temp / "state" / "warp-rotate"
+            state = temp / "state" / "omarchy-iprotate"
             state.mkdir(parents=True)
             (state / "chrome-bypass").write_text("on\n", encoding="utf-8")
             (state / "excluded-apps").write_text("foo.desktop\n", encoding="utf-8")

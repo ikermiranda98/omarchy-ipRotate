@@ -7,19 +7,16 @@
 #   ./install.sh --yes        do not ask before uninstalling
 #
 # Safe to run again: a git-managed plugin is updated, the .desktop file and
-# icon are rewritten, the bar widget is enabled when needed, and the old
-# standalone ~/.local/bin/omarchy-rotate.sh is removed.
+# icon are rewritten, and the bar widget is enabled when needed.
 
 set -euo pipefail
 
 REPO_URL="${IPROTATE_REPO:-https://github.com/ikermiranda98/omarchy-iprotate.git}"
-PLUGIN_ID="omarchy-rotate"
+PLUGIN_ID="omarchy-iprotate"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 TARGET="$CONFIG_HOME/omarchy/plugins/$PLUGIN_ID"
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/warp-rotate"
-LEGACY_SCRIPT="$BIN_DIR/omarchy-rotate.sh"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-iprotate"
 UNINSTALL=0
 ASSUME_YES=0
 FRESH_INSTALL=0
@@ -89,10 +86,9 @@ if (( UNINSTALL )); then
     rm -rf "$TARGET"
     omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
   fi
-  rm -f "$LEGACY_SCRIPT"
   remove_entry
   refresh_desktop
-  say "Removed. Your WARP state and exclusions in ~/.local/state/warp-rotate were kept."
+  say "Removed. Your WARP state and exclusions in ~/.local/state/omarchy-iprotate were kept."
   exit 0
 fi
 
@@ -106,7 +102,7 @@ if [[ -e "$TARGET" ]]; then
     fi
   else
     say "Replacing legacy non-git install with a git-managed plugin"
-    backup_root=$(mktemp -d "${TMPDIR:-/tmp}/omarchy-rotate.legacy.XXXXXX")
+    backup_root=$(mktemp -d "${TMPDIR:-/tmp}/omarchy-iprotate.legacy.XXXXXX")
     legacy_backup="$backup_root/plugin"
     mv "$TARGET" "$legacy_backup"
     if ! omarchy plugin add "$REPO_URL" --enable --yes; then
@@ -133,11 +129,6 @@ if (( FRESH_INSTALL )); then
   mkdir -p "$STATE_DIR"
   [[ -e "$STATE_DIR/chrome-bypass" ]] || printf 'off\n' >"$STATE_DIR/chrome-bypass"
   [[ -e "$STATE_DIR/excluded-apps" ]] || : >"$STATE_DIR/excluded-apps"
-fi
-
-if [[ -e "$LEGACY_SCRIPT" ]]; then
-  rm -f "$LEGACY_SCRIPT"
-  say "Removed old standalone $LEGACY_SCRIPT (the engine now lives inside the plugin)"
 fi
 
 # The launcher entry is only a shortcut: it sends the same IPC call the bar

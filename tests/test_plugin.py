@@ -10,7 +10,7 @@ MANIFEST = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
 class ManifestTests(unittest.TestCase):
     def test_manifest_describes_the_bar_widget(self):
         self.assertEqual(MANIFEST["schemaVersion"], 1)
-        self.assertEqual(MANIFEST["id"], "omarchy-rotate")
+        self.assertEqual(MANIFEST["id"], "omarchy-iprotate")
         self.assertEqual(MANIFEST["name"], "ipRotate")
         self.assertRegex(MANIFEST["version"], r"^\d+\.\d+\.\d+$")
         self.assertEqual(
@@ -29,20 +29,20 @@ class LayoutTests(unittest.TestCase):
     def test_required_plugin_files_exist_and_are_executable(self):
         for path in (
             "Backend.qml", "BarWidget.qml", "Controls.qml", "TopPill.qml",
-            "helper/rotate_helper.py", "helper/omarchy-rotate.sh",
+            "helper/rotate_helper.py", "helper/omarchy-iprotate.sh",
             "i18n/en.json", "i18n/es.json", "install.sh",
-            "packaging/omarchy-rotate.desktop", "packaging/omarchy-rotate.svg",
+            "packaging/omarchy-iprotate.desktop", "packaging/omarchy-iprotate.svg",
             "README.md", "LICENSE", "NOTICE",
         ):
             self.assertTrue((ROOT / path).is_file(), path)
-        for path in ("helper/rotate_helper.py", "helper/omarchy-rotate.sh", "install.sh"):
+        for path in ("helper/rotate_helper.py", "helper/omarchy-iprotate.sh", "install.sh"):
             self.assertTrue((ROOT / path).stat().st_mode & 0o111, path)
 
     def test_launcher_entry_opens_the_widget(self):
-        entry = (ROOT / "packaging" / "omarchy-rotate.desktop").read_text(encoding="utf-8")
+        entry = (ROOT / "packaging" / "omarchy-iprotate.desktop").read_text(encoding="utf-8")
         self.assertIn("Name=ipRotate", entry)
-        self.assertIn("Exec=omarchy-shell omarchy-rotate toggle", entry)
-        self.assertIn("Icon=omarchy-rotate", entry)
+        self.assertIn("Exec=omarchy-shell omarchy-iprotate toggle", entry)
+        self.assertIn("Icon=omarchy-iprotate", entry)
 
     def test_readme_has_the_one_command_install(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
