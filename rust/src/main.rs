@@ -24,7 +24,7 @@ use iprotate::util::{
 };
 use iprotate::warp::{
     self, ensure_packages, ensure_registration, ensure_service, force_v4_after_v6_fail,
-    reconnect, rotate, set_mtu, v6_ok, warp_cli, warp_state,
+    reconnect, rotate_with_old_eg, set_mtu, v6_egress, v6_ok, warp_cli, warp_state,
 };
 
 fn result_to_exit(res: Res<i32>) -> i32 {
@@ -587,8 +587,10 @@ fn run_cli(ctx: &mut Ctx) -> Res<i32> {
                 }
             }
             set_mtu(ctx)?;
+            let mut prefetched_old_eg: Option<String> = None;
             if ctx.cfg.force_v6 {
-                if v6_ok(ctx)? {
+                if let Some(ip) = v6_egress(ctx)? {
+                    prefetched_old_eg = Some(ip);
                     if !policy::ensure_policy(ctx)? {
                         ctx.cfg
                             .say("aviso: sigo sin el bloqueo IPv4; las apps pueden salir por IPv4");
@@ -604,7 +606,7 @@ fn run_cli(ctx: &mut Ctx) -> Res<i32> {
                 ctx.cfg
                     .say("aviso: no pude preparar los archivos de exclusión de Chrome");
             }
-            if rotate(ctx)? {
+            if rotate_with_old_eg(ctx, prefetched_old_eg)? {
                 let now = now_epoch();
                 let _ = fs::write(&ctx.cfg.last_file, format!("{}\n", now));
                 let _ = fs::write(&ctx.cfg.result_file, format!("ok\t{}\n", now));

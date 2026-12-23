@@ -525,7 +525,8 @@ pub fn sudo_prime(ctx: &mut Ctx) -> Res<()> {
             "ip".to_string(),
             ctx.cfg.nft_table.clone(),
         ];
-        if sudo_can(ctx, &args) {
+        // `sudo -n true` ya falló arriba; no repetir esa prueba.
+        if sudo_nopasswd_can(ctx, &args) {
             return Ok(());
         }
     }

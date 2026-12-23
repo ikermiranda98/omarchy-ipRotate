@@ -314,18 +314,26 @@ pub fn egress_ip(ctx: &Ctx) -> Res<String> {
     Ok(trace_field(&out, "ip"))
 }
 
-pub fn v6_ok(ctx: &Ctx) -> Res<bool> {
+/// Fetch the trace and return the egress IP when it is valid IPv6.
+/// Keeping the IP lets the rotation reuse this probe as the "old" egress
+/// instead of making a second identical HTTPS trace request.
+pub fn v6_egress(ctx: &Ctx) -> Res<Option<String>> {
     let checks = ctx.cfg.v6_checks.max(1);
     for i in 1..=checks {
         let out = fetch_trace(ctx, Some("6"))?;
-        if valid_ip6(&trace_field(&out, "ip")) {
-            return Ok(true);
+        let ip = trace_field(&out, "ip");
+        if valid_ip6(&ip) {
+            return Ok(Some(ip));
         }
         if i < checks {
             sleep_ms(2000)?;
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+pub fn v6_ok(ctx: &Ctx) -> Res<bool> {
+    Ok(v6_egress(ctx)?.is_some())
 }
 
 fn scan_json_string(raw: &str, key: &str) -> Option<String> {
@@ -397,7 +405,7 @@ pub fn wait_state(ctx: &Ctx, want: &str, limit_secs: u64) -> Res<bool> {
             return Ok(false);
         }
         let rem = limit.saturating_sub(elapsed);
-        sleep_ms(rem.min(Duration::from_millis(100)).as_millis() as u64)?;
+        sleep_ms(rem.min(Duration::from_millis(25)).as_millis() as u64)?;
     }
 }
 
@@ -407,40 +415,27 @@ pub fn set_mtu(ctx: &mut Ctx) -> Res<()> {
     let target = ctx.cfg.warp_mtu.to_string();
     let start = Instant::now();
     let max_wait = Duration::from_secs(5);
-    let mut last_val: Option<String> = None;
-    let mut stable_since: Option<Instant> = None;
+    let mut mtu;
     loop {
-        let mtu = fs::read_to_string(&path)
+        mtu = fs::read_to_string(&path)
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
-        if mtu == target {
-            return Ok(());
-        }
         if !mtu.is_empty() {
-            if last_val.as_deref() == Some(mtu.as_str()) {
-                if let Some(since) = stable_since {
-                    if since.elapsed() >= Duration::from_millis(600) {
-                        break;
-                    }
-                }
-            } else {
-                last_val = Some(mtu);
-                stable_since = Some(Instant::now());
-            }
+            break;
         }
         let elapsed = start.elapsed();
         if elapsed >= max_wait {
-            break;
+            return Ok(());
         }
         let rem = max_wait.saturating_sub(elapsed);
-        sleep_ms(rem.min(Duration::from_millis(100)).as_millis() as u64)?;
+        sleep_ms(rem.min(Duration::from_millis(25)).as_millis() as u64)?;
     }
-    let mtu = fs::read_to_string(&path)
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    if mtu.is_empty() || mtu == target {
+    if mtu == target {
         return Ok(());
     }
+    // La interfaz de WARP vuelve a aparecer con MTU 1300 tras reconectar y no
+    // aplica el objetivo por sí sola. Se ajusta en cuanto existe, sin esperar
+    // una ventana fija de estabilidad que solo añadía ~0,6 s por intento.
     let _ = sudo_run(
         ctx,
         &[
@@ -793,11 +788,18 @@ pub fn reconnect_tries(ctx: &mut Ctx, tries: u32) -> Res<bool> {
 }
 
 pub fn rotate(ctx: &mut Ctx) -> Res<bool> {
+    rotate_with_old_eg(ctx, None)
+}
+
+pub fn rotate_with_old_eg(ctx: &mut Ctx, prefetched_old_eg: Option<String>) -> Res<bool> {
     let _ = fs::create_dir_all(&ctx.cfg.state_dir);
     write_marker(ctx);
     prefix_prune(ctx);
 
-    ctx.old_eg = egress_ip(ctx)?;
+    ctx.old_eg = match prefetched_old_eg {
+        Some(ip) => ip,
+        None => egress_ip(ctx)?,
+    };
     ctx.old_eg = clean_text(&ctx.old_eg, 256);
     if ctx.old_eg.is_empty() {
         ctx.cfg.say(&format!(
