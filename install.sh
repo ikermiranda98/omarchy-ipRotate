@@ -43,7 +43,46 @@ command -v omarchy >/dev/null 2>&1 ||
   fail "Omarchy is required (the omarchy command was not found)."
 command -v jq >/dev/null 2>&1 || fail "jq is required."
 command -v git >/dev/null 2>&1 || fail "git is required."
-command -v python3 >/dev/null 2>&1 || fail "python3 is required."
+
+find_cargo() {
+  if [[ -n "${CARGO:-}" && -x "$CARGO" ]]; then
+    printf '%s\n' "$CARGO"
+    return 0
+  fi
+  if command -v cargo >/dev/null 2>&1; then
+    command -v cargo
+    return 0
+  fi
+  local c
+  for c in "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" "$HOME/.cargo/bin/cargo" /usr/bin/cargo; do
+    if [[ -x "$c" ]]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+build_helper() {
+  local cargo="$1" cargo_dir
+  [[ -f "$TARGET/rust/Cargo.toml" ]] ||
+    fail "Rust backend source not found at $TARGET/rust"
+  cargo_dir="$(dirname "$cargo")"
+  say "Building Rust backend..."
+  if ! (cd "$TARGET/rust" && PATH="$cargo_dir:$PATH" "$cargo" build --release --locked); then
+    fail "could not build the Rust backend (check cargo and network)"
+  fi
+  install -d "$TARGET/helper"
+  install -m 0755 "$TARGET/rust/target/release/omarchy-iprotate" "$TARGET/helper/omarchy-iprotate"
+}
+
+CARGO_BIN=""
+if (( ! UNINSTALL )); then
+  CARGO_BIN="$(find_cargo || true)"
+  if [[ -z "$CARGO_BIN" ]]; then
+    fail "cargo is required to build the Rust backend; install the rust package or rustup"
+  fi
+fi
 
 is_iprotate() {
   [[ -f "$1/manifest.json" ]] &&
@@ -86,10 +125,16 @@ if (( UNINSTALL )); then
       fail "refusing to uninstall without confirmation; pass --yes"
     fi
   fi
-  HELPER="$TARGET/helper/omarchy-iprotate.sh"
-  if [[ -f "$HELPER" ]]; then
+  HELPER="$TARGET/helper/omarchy-iprotate"
+  OLD_HELPER="$TARGET/helper/omarchy-iprotate.sh"
+  if [[ -x "$HELPER" ]]; then
     say "Removing system files, nftables rules, services and app overrides"
-    if ! bash "$HELPER" --cleanup; then
+    if ! "$HELPER" --cleanup; then
+      say "warning: the system integration could not be removed completely (sudo needed)"
+    fi
+  elif [[ -f "$OLD_HELPER" ]]; then
+    say "Removing system files, nftables rules, services and app overrides"
+    if ! bash "$OLD_HELPER" --cleanup; then
       say "warning: the system integration could not be removed completely (sudo needed)"
     fi
   else
@@ -158,6 +203,8 @@ if (( FRESH_INSTALL )); then
   [[ -e "$STATE_DIR/excluded-apps" ]] || : >"$STATE_DIR/excluded-apps"
 fi
 
+build_helper "$CARGO_BIN"
+
 # The launcher entry is only a shortcut: it sends the same IPC call the bar
 # widget already exposes. ipRotate itself stays a bar widget, not a second process.
 install -d "$DATA_HOME/applications" "$DATA_HOME/icons/hicolor/scalable/apps"
@@ -168,20 +215,23 @@ install -m 0644 "$TARGET/packaging/$PLUGIN_ID.svg" \
 refresh_desktop
 
 system_prepared() {
-  [[ -e /usr/local/lib/omarchy-iprotate/v6-watchdog.sh &&
-     -e /etc/nftables.d/warpv6.nft ]]
+  local sysbin=/usr/local/lib/omarchy-iprotate/iprotate
+  [[ -x "$sysbin" &&
+     -e /etc/nftables.d/warpv6.nft &&
+     -x "$TARGET/helper/omarchy-iprotate" ]] &&
+    cmp -s "$sysbin" "$TARGET/helper/omarchy-iprotate"
 }
 
 run_automatic_setup() {
-  local helper="$TARGET/helper/omarchy-iprotate.sh"
-  if [[ "${IPROTATE_NO_SETUP:-0}" == "1" || ! -f "$helper" ]]; then
+  local helper="$TARGET/helper/omarchy-iprotate"
+  if [[ "${IPROTATE_NO_SETUP:-0}" == "1" || ! -x "$helper" ]]; then
     say "One-time setup (from a terminal, asks for sudo once) before using New IP from the panel:"
     say "  \"$helper\" --setup"
     return 0
   fi
   if [[ -t 0 ]]; then
     say "Preparing system integration (asks for sudo once)..."
-    if bash "$helper" --setup; then
+    if "$helper" --setup; then
       say "System integration ready: New IP and exclusions work from the panel."
     else
       say "warning: automatic setup could not finish; run it again in a terminal:"
@@ -189,7 +239,7 @@ run_automatic_setup() {
     fi
   elif (exec </dev/tty) 2>/dev/null; then
     say "Preparing system integration (asks for sudo once)..."
-    if bash "$helper" --setup </dev/tty; then
+    if "$helper" --setup </dev/tty; then
       say "System integration ready: New IP and exclusions work from the panel."
     else
       say "warning: automatic setup could not finish; run it again in a terminal:"

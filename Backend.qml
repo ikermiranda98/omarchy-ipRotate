@@ -1,8 +1,8 @@
 import QtQuick
 import Quickshell.Io
 
-// Front end for helper/rotate_helper.py: one long-lived Python process that
-// runs the local omarchy-iprotate.sh and speaks newline-delimited JSON with us.
+// Front end for the Rust backend in helper/omarchy-iprotate: one long-lived
+// native process speaking newline-delimited JSON with the QML widget.
 Item {
   id: root
 
@@ -25,7 +25,7 @@ Item {
   signal rotationFinished(bool ok)
 
   readonly property string helperPath: {
-    var url = Qt.resolvedUrl("helper/rotate_helper.py").toString()
+    var url = Qt.resolvedUrl("helper/omarchy-iprotate").toString()
     return decodeURIComponent(url.replace(/^file:\/\//, ""))
   }
 
@@ -94,7 +94,7 @@ Item {
 
   Process {
     id: helper
-    command: ["python3", "-B", root.helperPath]
+    command: [root.helperPath, "--daemon"]
     stdinEnabled: true
     running: false
     stdout: SplitParser {
