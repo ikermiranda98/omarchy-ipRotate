@@ -1421,12 +1421,25 @@ remove_bypass_wrappers() {
 BYPASS_MASTER_APPLIED=0
 BYPASS_MASTER_STOPPED=0
 
+# nft resuelve el cgroupv2 por Inode al cargar la tabla: si chromebypass.slice
+# aún no existe como cgroup (recién instalado o tras reiniciar, antes de que
+# ninguna app excluida se lance en él), systemd rechaza la regla con
+# "Could not parse cgroupsv2 path". Hay que crear el slice antes de cargar
+# la tabla; una vez activo, systemd conserva su cgroup (mismo inodo) aunque
+# no tenga unidades dentro.
+ensure_chrome_slice() {
+    [[ -d "/sys/fs/cgroup/$CHROME_SLICE_PATH" ]] && return 0
+    systemctl --user start "$CHROME_SLICE" >/dev/null 2>&1 || return 1
+    [[ -d "/sys/fs/cgroup/$CHROME_SLICE_PATH" ]]
+}
+
 bypass_master_on() {
     BYPASS_MASTER_APPLIED=0
     command -v nft >/dev/null 2>&1 || { say "error: falta nftables; no puedo excluir apps de WARP"; return 1; }
     local was=0 need_apply=0 st=0
     chrome_table_active && was=1 || true
     ensure_chrome_policy_files || return 1
+    ensure_chrome_slice || { say "error: no pude crear el slice $CHROME_SLICE"; return 1; }
     ensure_v4block_chrome_accept || { say "error: no pude actualizar el bloqueo IPv4 para las apps excluidas"; return 1; }
     if ((was == 0 || CHROME_POLICY_CHANGED == 1)); then need_apply=1; fi
     systemctl is-enabled --quiet "$CHROME_BYPASS_UNIT" 2>/dev/null || need_apply=1
