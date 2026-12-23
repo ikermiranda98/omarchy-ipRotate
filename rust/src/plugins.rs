@@ -17,7 +17,7 @@ use crate::util::{clean_text, valid_plugin_id, Res};
 pub const PLUGIN_DROPIN_NAME: &str = "10-iprotate-bypass.conf";
 pub const PLUGIN_DROPIN_MARK: &str = "# Managed by omarchy-iprotate: plugin bypass";
 
-fn python_splitlines(s: &str) -> Vec<&str> {
+fn splitlines(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0usize;
     let mut iter = s.char_indices().peekable();
@@ -55,7 +55,7 @@ fn python_splitlines(s: &str) -> Vec<&str> {
 
 fn meta_clean(value: &str) -> String {
     let replaced = value.replace('\t', " ");
-    let lines = python_splitlines(&replaced);
+    let lines = splitlines(&replaced);
     lines.join(" ").trim().to_string()
 }
 

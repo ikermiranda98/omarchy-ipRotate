@@ -126,15 +126,9 @@ if (( UNINSTALL )); then
     fi
   fi
   HELPER="$TARGET/helper/omarchy-iprotate"
-  OLD_HELPER="$TARGET/helper/omarchy-iprotate.sh"
   if [[ -x "$HELPER" ]]; then
     say "Removing system files, nftables rules, services and app overrides"
     if ! "$HELPER" --cleanup; then
-      say "warning: the system integration could not be removed completely (sudo needed)"
-    fi
-  elif [[ -f "$OLD_HELPER" ]]; then
-    say "Removing system files, nftables rules, services and app overrides"
-    if ! bash "$OLD_HELPER" --cleanup; then
       say "warning: the system integration could not be removed completely (sudo needed)"
     fi
   else

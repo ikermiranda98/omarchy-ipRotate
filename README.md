@@ -11,7 +11,7 @@ Omarchy plugins.
 - Rust toolchain (`cargo`/`rustc`) to build the backend
 - `sudo` for the one-time setup
 
-The backend is a single Rust binary; Python is not needed at runtime.
+The backend is a single Rust binary.
 
 Check missing tools:
 

@@ -168,26 +168,9 @@ impl Runner {
                             .to_string(),
                     );
                 }
-                candidates.push(
-                    helper_dir
-                        .join("omarchy-iprotate.sh")
-                        .to_string_lossy()
-                        .to_string(),
-                );
-                if let Some(plugin_dir) = helper_dir.parent() {
-                    candidates.push(
-                        plugin_dir
-                            .join("omarchy-iprotate.sh")
-                            .to_string_lossy()
-                            .to_string(),
-                    );
-                }
             }
         }
         if let Some(found) = which("omarchy-iprotate") {
-            candidates.push(found.to_string_lossy().to_string());
-        }
-        if let Some(found) = which("omarchy-iprotate.sh") {
             candidates.push(found.to_string_lossy().to_string());
         }
         for raw in candidates {
@@ -208,24 +191,7 @@ impl Runner {
             None => return Err(RunError::NotFound),
         };
         let envs = [("WARP_ROTATE_NO_TTY", "1")];
-        // The bundled helper is now a native ELF binary.  An explicit
-        // --script/OMARCHY_IPROTATE_SCRIPT may still point at a shell script
-        // (including a readable, non-executable one), which the old Python
-        // backend invoked through bash.
-        let is_elf = fs::read(&script)
-            .map(|b| b.starts_with(b"\x7fELF"))
-            .unwrap_or(false);
-        let res = if is_elf {
-            run_capture(&script, args, Duration::from_secs(timeout_secs), &envs)
-        } else {
-            let bash = which("bash")
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| "/bin/bash".to_string());
-            let mut full = Vec::with_capacity(args.len() + 1);
-            full.push(script);
-            full.extend(args.iter().cloned());
-            run_capture(&bash, &full, Duration::from_secs(timeout_secs), &envs)
-        };
+        let res = run_capture(&script, args, Duration::from_secs(timeout_secs), &envs);
         match res {
             Ok(r) => {
                 if r.spawn_error.is_some() {
