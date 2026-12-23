@@ -5,6 +5,7 @@ pub mod config;
 pub mod daemon;
 pub mod desktop;
 pub mod history;
+pub mod install;
 pub mod plugins;
 pub mod policy;
 pub mod status;

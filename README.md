@@ -7,9 +7,14 @@ without restarting the desktop.
 
 ## Releases
 
-- **v1.1.0 (current) — Rust rewrite.** Native Rust backend with automatic
-  dependency installation, IPv6 egress enforcement, hot app/plugin/Chrome
-  exclusions and complete uninstall/purge.
+- **v1.1.1 (current) — Rust optimization.** In-process daemon status/apps,
+  grouped `systemctl` queries and native Rust install/uninstall/purge. Locally
+  measured vs Bash/Python: daemon startup 725.86 → 88.51 ms (8.2×), fast refresh
+  1004.91 → 84.82 ms (11.85×), CLI status 1066.90 → 114.72 ms (9.3×) and
+  `--list-apps` 716.74 → 16.09 ms (44.5×). Against the previous Rust build:
+  session wall −15.3% and external spawns 110 → 58.
+- **v1.1.0** — Rust rewrite with automatic dependency installation, IPv6 egress
+  enforcement, hot app/plugin/Chrome exclusions and complete uninstall/purge.
 - **v1.0.0** — Original shell-script release.
 
 ## Features

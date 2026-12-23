@@ -5,11 +5,11 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
-use crate::config::{which, VERSION};
+use crate::config::{which, Ctx, VERSION};
 use crate::util::{
     clean_browser, clean_icon, clean_text, now_epoch, run_capture, valid_app_id, valid_plugin_id,
     Error,
@@ -18,9 +18,6 @@ use crate::util::{
 const FAST_BACKGROUND: f64 = 8.0;
 const FAST_FOREGROUND: f64 = 3.0;
 const ROTATING_POLL: f64 = 0.3;
-const MARKER_STALE_AFTER: f64 = 900.0;
-const STATUS_TIMEOUT: u64 = 20;
-const APPS_TIMEOUT: u64 = 15;
 const ACTION_TIMEOUT: u64 = 240;
 const MAX_APPS: usize = 500;
 const MAX_TEXT: usize = 160;
@@ -75,7 +72,7 @@ fn value_as_str(value: Option<&Value>) -> &str {
 enum RunError {
     NotFound,
     Timeout,
-    Other(String),
+    Other,
 }
 
 fn casefold(value: &str) -> String {
@@ -100,18 +97,16 @@ fn casefold(value: &str) -> String {
 }
 
 struct Runner {
-    explicit_script: Option<String>,
-    state_dir: PathBuf,
+    ctx: Ctx,
     prev_status: Map<String, Value>,
     last_error: String,
     foreground: bool,
 }
 
 impl Runner {
-    fn new(explicit_script: Option<String>, state_dir: PathBuf) -> Self {
+    fn new(ctx: Ctx) -> Self {
         Runner {
-            explicit_script,
-            state_dir,
+            ctx,
             prev_status: Map::new(),
             last_error: String::new(),
             foreground: false,
@@ -144,7 +139,7 @@ impl Runner {
 
     fn find_script(&self) -> Option<String> {
         let mut candidates: Vec<String> = Vec::new();
-        if let Some(explicit) = &self.explicit_script {
+        if let Some(explicit) = &self.ctx.cfg.script {
             candidates.push(explicit.clone());
         }
         if let Ok(env_script) = env::var("OMARCHY_IPROTATE_SCRIPT") {
@@ -202,65 +197,20 @@ impl Runner {
                     Ok(r)
                 }
             }
-            Err(Error::Interrupt(_)) => Err(RunError::Other("interrupted".to_string())),
-            Err(Error::Msg(msg)) => Err(RunError::Other(msg)),
+            Err(Error::Interrupt(_)) | Err(Error::Msg(_)) => Err(RunError::Other),
         }
     }
 
     fn rotating_active(&self) -> bool {
-        let marker = self.state_dir.join("in-progress");
-        let raw = match fs::read(&marker) {
-            Ok(b) => String::from_utf8_lossy(&b).trim().to_string(),
-            Err(_) => return false,
-        };
-        if raw.is_empty() {
-            return true;
-        }
-        let first = raw.split_whitespace().next().unwrap_or("");
-        let stamp = match first.parse::<i64>() {
-            Ok(v) => v,
-            Err(_) => return true,
-        };
-        if stamp <= 0 {
-            return true;
-        }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
-        (now - stamp as f64) < MARKER_STALE_AFTER
+        crate::history::rotating_active(&self.ctx)
     }
 
     fn last_rotate_at(&self) -> i64 {
-        let raw = match fs::read(self.state_dir.join("last-rotate")) {
-            Ok(b) => String::from_utf8_lossy(&b).trim().to_string(),
-            Err(_) => return 0,
-        };
-        let first = raw.split_whitespace().next().unwrap_or("");
-        match first.parse::<i64>() {
-            Ok(stamp) if stamp > 0 => stamp,
-            _ => 0,
-        }
+        crate::history::last_rotate(&self.ctx)
     }
 
     fn rotation_result(&self) -> Option<(bool, i64)> {
-        let raw = match fs::read(self.state_dir.join("last-result")) {
-            Ok(b) => String::from_utf8_lossy(&b).trim().to_string(),
-            Err(_) => return None,
-        };
-        let mut parts = raw.split_whitespace();
-        let state = parts.next()?;
-        if state != "ok" && state != "fail" {
-            return None;
-        }
-        let stamp = match parts.next()?.parse::<i64>() {
-            Ok(v) => v,
-            Err(_) => return None,
-        };
-        if stamp <= 0 {
-            return None;
-        }
-        Some((state == "ok", stamp))
+        crate::history::rotation_result(&self.ctx)
     }
 
     fn set_error(&mut self, message: &str) {
@@ -278,55 +228,24 @@ impl Runner {
     }
 
     fn fetch_status(&mut self, fast: bool) -> Option<Value> {
-        let mut args = vec!["--status-json".to_string()];
-        if fast {
-            args.push("--fast".to_string());
-        }
-        let res = match self.run(&args, STATUS_TIMEOUT) {
-            Ok(r) => r,
-            Err(RunError::NotFound) => {
-                self.set_error("script-not-found");
-                return None;
-            }
-            Err(RunError::Timeout) => {
-                self.set_error("status-timeout");
-                return None;
-            }
-            Err(RunError::Other(msg)) => {
-                self.set_error(&msg);
-                return None;
-            }
-        };
-        let exit_code = res.code.or_else(|| res.signal.map(|sig| -sig));
-        if exit_code != Some(0) {
-            let source = if !res.stderr.is_empty() {
-                res.stderr.as_str()
-            } else {
-                res.stdout.as_str()
-            };
-            let detail = clean_text(source, MAX_DETAIL);
-            let message = if !detail.is_empty() {
-                detail
-            } else {
-                match exit_code {
-                    Some(code) => format!("status-exit-{}", code),
-                    None => "status-exit-1".to_string(),
-                }
-            };
-            self.set_error(&message);
-            return None;
-        }
-        let parsed: Value = match serde_json::from_str(&res.stdout) {
-            Ok(v) => v,
-            Err(_) => {
+        let mut data = match crate::status::status_json(&mut self.ctx, fast) {
+            Ok(Value::Object(m)) => m,
+            Ok(_) => {
                 self.set_error("status-invalid");
                 return None;
             }
-        };
-        let mut data = match parsed {
-            Value::Object(m) => m,
-            _ => {
-                self.set_error("status-invalid");
+            Err(Error::Interrupt(_)) => {
+                self.set_error("interrupted");
+                return None;
+            }
+            Err(Error::Msg(msg)) => {
+                let detail = clean_text(&msg, MAX_DETAIL);
+                let message = if !detail.is_empty() {
+                    detail
+                } else {
+                    "status-error".to_string()
+                };
+                self.set_error(&message);
                 return None;
             }
         };
@@ -355,52 +274,20 @@ impl Runner {
     }
 
     fn fetch_apps(&mut self) -> Option<Vec<Value>> {
-        let args = vec!["--list-apps-json".to_string()];
-        let res = match self.run(&args, APPS_TIMEOUT) {
-            Ok(r) => r,
-            Err(RunError::NotFound) => {
-                self.set_error("script-not-found");
+        let entries = match crate::apps::list_apps_json(&self.ctx) {
+            Ok(items) => items,
+            Err(Error::Interrupt(_)) => {
+                self.set_error("interrupted");
                 return None;
             }
-            Err(RunError::Timeout) => {
-                self.set_error("apps-timeout");
-                return None;
-            }
-            Err(RunError::Other(msg)) => {
-                self.set_error(&msg);
-                return None;
-            }
-        };
-        let exit_code = res.code.or_else(|| res.signal.map(|sig| -sig));
-        if exit_code != Some(0) {
-            let source = if !res.stderr.is_empty() {
-                res.stderr.as_str()
-            } else {
-                res.stdout.as_str()
-            };
-            let detail = clean_text(source, MAX_DETAIL);
-            let message = if !detail.is_empty() {
-                detail
-            } else {
-                match exit_code {
-                    Some(code) => format!("apps-exit-{}", code),
-                    None => "apps-exit-1".to_string(),
-                }
-            };
-            self.set_error(&message);
-            return None;
-        }
-        let raw: Value = match serde_json::from_str(&res.stdout) {
-            Ok(v) => v,
-            Err(_) => {
-                self.set_error("apps-invalid");
-                return None;
-            }
-        };
-        let entries = match raw {
-            Value::Array(items) => items,
-            _ => {
-                self.set_error("apps-invalid");
+            Err(Error::Msg(msg)) => {
+                let detail = clean_text(&msg, MAX_DETAIL);
+                let message = if !detail.is_empty() {
+                    detail
+                } else {
+                    "apps-error".to_string()
+                };
+                self.set_error(&message);
                 return None;
             }
         };
@@ -761,8 +648,8 @@ fn sync_rotating(
     }
 }
 
-pub fn run_daemon(explicit_script: Option<String>, state_dir: PathBuf) -> i32 {
-    let mut runner = Runner::new(explicit_script, state_dir);
+pub fn run_daemon(ctx: Ctx) -> i32 {
+    let mut runner = Runner::new(ctx);
     let script = runner.find_script().unwrap_or_default();
     emit_event(
         "hello",

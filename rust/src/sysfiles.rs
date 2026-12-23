@@ -224,6 +224,65 @@ pub fn systemctl_quiet(args: &[String]) -> Res<bool> {
     systemctl_user_quiet(args, 10)
 }
 
+fn systemctl_state_active(state: &str) -> bool {
+    state == "active"
+}
+
+fn systemctl_state_enabled(state: &str) -> bool {
+    matches!(
+        state,
+        "enabled"
+            | "enabled-runtime"
+            | "linked"
+            | "linked-runtime"
+            | "alias"
+            | "static"
+            | "indirect"
+            | "generated"
+            | "transient"
+    )
+}
+
+fn systemctl_group_states(verb: &str, units: &[String], parse: fn(&str) -> bool) -> Res<Vec<bool>> {
+    if units.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = Vec::with_capacity(units.len() + 1);
+    args.push(verb.to_string());
+    args.extend(units.iter().cloned());
+    let r = run_capture_secs("systemctl", &args, 10, &[])?;
+    check_interrupt()?;
+    if r.spawn_error.is_none() {
+        let lines: Vec<&str> = r.stdout.lines().map(|l| l.trim()).collect();
+        if lines.len() == units.len() {
+            return Ok(lines.into_iter().map(parse).collect());
+        }
+    }
+    // Compatibility fallback for unusual output or a minimal systemctl shim:
+    // preserve the original one-unit `--quiet` checks.
+    let mut out = Vec::with_capacity(units.len());
+    for unit in units {
+        let ok = systemctl_quiet(&[
+            "systemctl".to_string(),
+            verb.to_string(),
+            "--quiet".to_string(),
+            unit.clone(),
+        ])?;
+        out.push(ok);
+    }
+    Ok(out)
+}
+
+/// Queries several units in a single `systemctl is-active` call.
+pub fn systemctl_active_states(units: &[String]) -> Res<Vec<bool>> {
+    systemctl_group_states("is-active", units, systemctl_state_active)
+}
+
+/// Queries several units in a single `systemctl is-enabled` call.
+pub fn systemctl_enabled_states(units: &[String]) -> Res<Vec<bool>> {
+    systemctl_group_states("is-enabled", units, systemctl_state_enabled)
+}
+
 pub fn unit_up(_ctx: &Ctx, unit: &str) -> Res<bool> {
     let enabled = systemctl_quiet(&[
         "systemctl".to_string(),

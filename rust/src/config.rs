@@ -2,7 +2,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const VERSION: &str = "1.1.0";
+pub const VERSION: &str = "1.1.1";
 pub const PLUGIN_ID: &str = "omarchy-iprotate";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +14,9 @@ pub enum Mode {
     Off,
     Setup,
     Cleanup,
+    Install,
+    Uninstall,
+    Purge,
     ChromeOn,
     ChromeOff,
     AppOn,
@@ -38,6 +41,9 @@ pub enum Mode {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub mode: Mode,
+    pub assume_yes: bool,
+    pub config_home: PathBuf,
+    pub data_home: PathBuf,
     pub json_out: bool,
     pub fast: bool,
     pub quiet: bool,
@@ -192,6 +198,9 @@ Uso:
   omarchy-iprotate --off        apaga WARP y retira el bloqueo IPv4
   omarchy-iprotate --setup      instala lo que falte y prepara la integración del sistema
   omarchy-iprotate --cleanup    retira la integración del sistema y los lanzadores
+  omarchy-iprotate --install    instala o actualiza ipRotate y su lanzador
+  omarchy-iprotate --uninstall  retira ipRotate (conserva preferencias)
+  omarchy-iprotate --purge      retira ipRotate y borra todo el estado guardado
   omarchy-iprotate --v4         no bloquea IPv4 (si el v6 no funciona)
   omarchy-iprotate --exclude-app <id.desktop>
   omarchy-iprotate --include-app <id.desktop>
@@ -250,6 +259,7 @@ impl Config {
             .unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
 
         let mut mode = Mode::Rotate;
+        let mut assume_yes = false;
         let mut json_out = false;
         let mut fast = false;
         let mut quiet = false;
@@ -308,6 +318,14 @@ impl Config {
                 "--off" => mode = Mode::Off,
                 "--setup" => mode = Mode::Setup,
                 "--cleanup" => mode = Mode::Cleanup,
+                "--install" => mode = Mode::Install,
+                "--uninstall" | "--remove" => {
+                    if mode != Mode::Purge {
+                        mode = Mode::Uninstall;
+                    }
+                }
+                "--purge" => mode = Mode::Purge,
+                "--yes" | "-y" => assume_yes = true,
                 "--exclude-chrome" | "--chrome-out" => mode = Mode::ChromeOn,
                 "--include-chrome" | "--chrome-in" => mode = Mode::ChromeOff,
                 "--exclude-app" => {
@@ -409,6 +427,9 @@ impl Config {
         let skip_env = matches!(
             mode,
             Mode::Help
+                | Mode::Install
+                | Mode::Uninstall
+                | Mode::Purge
                 | Mode::Daemon
                 | Mode::V6Watchdog
                 | Mode::ChromeWatchSync
@@ -551,6 +572,9 @@ impl Config {
 
         let cfg = Config {
             mode,
+            assume_yes,
+            config_home: config_home.clone(),
+            data_home: data_home.clone(),
             json_out,
             fast,
             quiet,

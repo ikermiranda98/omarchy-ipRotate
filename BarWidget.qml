@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
 import Quickshell
-import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import qs.Commons as Commons
@@ -21,8 +20,6 @@ BarWidget {
   moduleName: "omarchy-iprotate"
 
   property bool popupOpen: false
-  property bool markerPresent: false
-  property string markerRaw: ""
   property real orbitAngle: 280
   property color planetTint: barForeground
   property bool turnOnActive: false
@@ -65,9 +62,9 @@ BarWidget {
   readonly property bool connected: status.warp_connected === true
   readonly property bool serviceActive: status.service_active === true
   readonly property string barGlyph: "󰇧"
-  readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || ((Quickshell.env("HOME") || "") + "/.local/state")
-  readonly property bool rotating: markerPresent
-    || (backend && (backend.rotating || (backend.busy && backend.busyAction === "rotate")))
+  readonly property bool rotating: backend
+    ? (backend.rotating || (backend.busy && backend.busyAction === "rotate"))
+    : false
   readonly property bool canAnimate: visible && !underFullscreen && !Style.reduceMotion
     && (!bar || (!bar.barHidden && !bar.sessionLocked))
   // Satellite in orbit: a rotation is running or WARP is being turned on.
@@ -271,21 +268,6 @@ BarWidget {
     }
   }
 
-  function updateMarker(raw) {
-    markerRaw = String(raw || "")
-    var text = markerRaw.trim()
-    if (!text) {
-      markerPresent = false
-      return
-    }
-    var stamp = parseInt(text.split(/\s+/)[0], 10)
-    if (!isFinite(stamp) || stamp <= 0) {
-      markerPresent = true
-      return
-    }
-    markerPresent = (Date.now() / 1000 - stamp) < 900
-  }
-
   function close() {
     popupOpen = false
   }
@@ -299,27 +281,6 @@ BarWidget {
   visible: true
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
-
-  FileView {
-    path: root.stateHome + "/omarchy-iprotate/in-progress"
-    watchChanges: true
-    printErrors: false
-    onLoaded: root.updateMarker(text())
-    onLoadFailed: {
-      root.markerRaw = ""
-      root.markerPresent = false
-    }
-    onFileChanged: reload()
-  }
-
-  // The marker can be left behind if a rotation is killed hard; drop the
-  // animation once its timestamp is stale.
-  Timer {
-    interval: 30000
-    repeat: true
-    running: root.markerPresent
-    onTriggered: root.updateMarker(root.markerRaw)
-  }
 
   // One full diagonal turn around the still planet while a rotation or a
   // turn-on runs.

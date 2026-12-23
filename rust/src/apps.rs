@@ -134,7 +134,65 @@ fn plugin_manifest_entries(ctx: &Ctx) -> Vec<PathBuf> {
     out
 }
 
-pub fn list_apps_mode(ctx: &Ctx) -> Res<()> {
+struct AppEntry {
+    id: String,
+    kind: &'static str,
+    name: String,
+    icon: String,
+    comment: String,
+    chrome: bool,
+    browser: String,
+    excluded: bool,
+}
+
+impl AppEntry {
+    fn json_string(&self) -> String {
+        format!(
+            "{{\"id\":\"{}\",\"kind\":\"{}\",\"name\":\"{}\",\"icon\":\"{}\",\"comment\":\"{}\",\"chrome\":{},\"browser\":\"{}\",\"excluded\":{}}}",
+            json_escape(&self.id),
+            self.kind,
+            json_escape(&self.name),
+            json_escape(&self.icon),
+            json_escape(&self.comment),
+            if self.chrome { "true" } else { "false" },
+            json_escape(&self.browser),
+            if self.excluded { "true" } else { "false" },
+        )
+    }
+
+    fn to_value(&self) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), serde_json::Value::String(self.id.clone()));
+        obj.insert(
+            "kind".into(),
+            serde_json::Value::String(self.kind.to_string()),
+        );
+        obj.insert(
+            "name".into(),
+            serde_json::Value::String(self.name.clone()),
+        );
+        obj.insert(
+            "icon".into(),
+            serde_json::Value::String(self.icon.clone()),
+        );
+        obj.insert(
+            "comment".into(),
+            serde_json::Value::String(self.comment.clone()),
+        );
+        obj.insert("chrome".into(), serde_json::Value::Bool(self.chrome));
+        obj.insert(
+            "browser".into(),
+            serde_json::Value::String(self.browser.clone()),
+        );
+        obj.insert(
+            "excluded".into(),
+            serde_json::Value::Bool(self.excluded),
+        );
+        serde_json::Value::Object(obj)
+    }
+}
+
+fn collect_apps(ctx: &Ctx) -> Vec<AppEntry> {
     let desktops = format!(
         "{}:{}:{}",
         env_nonempty("XDG_CURRENT_DESKTOP").unwrap_or_default(),
@@ -160,10 +218,7 @@ pub fn list_apps_mode(ctx: &Ctx) -> Res<()> {
     }
 
     let mut seen: HashSet<String> = HashSet::new();
-    let mut json_items: Vec<String> = Vec::new();
-    let mut text_rows: Vec<(bool, String, String)> = Vec::new();
-    let mut first = true;
-
+    let mut entries: Vec<AppEntry> = Vec::new();
     let mut chrome_state: Option<String> = None;
 
     for dir in &dirs {
@@ -192,6 +247,7 @@ pub fn list_apps_mode(ctx: &Ctx) -> Res<()> {
             let (name, icon, comment) = parsed;
             let mut excluded = false;
             let browser_family: String;
+            let is_browser;
             if app_id_is_chrome(&id) {
                 browser_family = chromium_browser_family_for_desktop(&id, &file)
                     .unwrap_or("chrome-stable")
@@ -202,6 +258,7 @@ pub fn list_apps_mode(ctx: &Ctx) -> Res<()> {
                 if chrome_state.as_deref() == Some("on") {
                     excluded = true;
                 }
+                is_browser = true;
             } else {
                 browser_family = chromium_browser_family_for_desktop(&id, &file)
                     .unwrap_or("")
@@ -209,26 +266,18 @@ pub fn list_apps_mode(ctx: &Ctx) -> Res<()> {
                 if apps_state_has(ctx, &id) {
                     excluded = true;
                 }
+                is_browser = !browser_family.is_empty();
             }
-            let is_browser = !browser_family.is_empty();
-            if ctx.cfg.json_out {
-                if !first {
-                    json_items.push(",".to_string());
-                }
-                first = false;
-                json_items.push(format!(
-                    "{{\"id\":\"{}\",\"kind\":\"app\",\"name\":\"{}\",\"icon\":\"{}\",\"comment\":\"{}\",\"chrome\":{},\"browser\":\"{}\",\"excluded\":{}}}",
-                    json_escape(&id),
-                    json_escape(&name),
-                    json_escape(&icon),
-                    json_escape(&comment),
-                    if is_browser { "true" } else { "false" },
-                    json_escape(&browser_family),
-                    if excluded { "true" } else { "false" }
-                ));
-            } else {
-                text_rows.push((excluded, id, name));
-            }
+            entries.push(AppEntry {
+                id,
+                kind: "app",
+                name,
+                icon,
+                comment,
+                chrome: is_browser,
+                browser: browser_family,
+                excluded,
+            });
         }
     }
 
@@ -251,34 +300,43 @@ pub fn list_apps_mode(ctx: &Ctx) -> Res<()> {
         }
         let name = if pname.is_empty() { pid.clone() } else { pname };
         let excluded = plugin_state_has(ctx, &pid);
-        if ctx.cfg.json_out {
-            if !first {
-                json_items.push(",".to_string());
-            }
-            first = false;
-            json_items.push(format!(
-                "{{\"id\":\"{}\",\"kind\":\"plugin\",\"name\":\"{}\",\"icon\":\"application-x-addon\",\"comment\":\"{}\",\"chrome\":false,\"browser\":\"\",\"excluded\":{}}}",
-                json_escape(&pid),
-                json_escape(&name),
-                json_escape(&pdesc),
-                if excluded { "true" } else { "false" }
-            ));
-        } else {
-            text_rows.push((excluded, pid, name));
-        }
+        entries.push(AppEntry {
+            id: pid,
+            kind: "plugin",
+            name,
+            icon: "application-x-addon".to_string(),
+            comment: pdesc,
+            chrome: false,
+            browser: String::new(),
+            excluded,
+        });
     }
+    entries
+}
 
+/// Structured app/plugin entries for the in-process daemon.
+pub fn list_apps_json(ctx: &Ctx) -> Res<Vec<serde_json::Value>> {
+    Ok(collect_apps(ctx).iter().map(AppEntry::to_value).collect())
+}
+
+pub fn list_apps_mode(ctx: &Ctx) -> Res<()> {
+    let entries = collect_apps(ctx);
     if ctx.cfg.json_out {
-        println!("[{}]", json_items.join(""));
+        let json = entries
+            .iter()
+            .map(AppEntry::json_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        println!("[{}]", json);
     } else {
-        for (excluded, id, name) in text_rows {
-            println!("{}\t{}\t{}", if excluded { "excluida" } else { "incluida" }, id, name);
+        for entry in entries {
+            println!(
+                "{}\t{}\t{}",
+                if entry.excluded { "excluida" } else { "incluida" },
+                entry.id,
+                entry.name
+            );
         }
     }
     Ok(())
-}
-
-#[allow(dead_code)]
-pub fn unused(_p: &Path) {
-    let _ = env_nonempty("");
 }

@@ -13,6 +13,7 @@ use iprotate::bypass::{
 use iprotate::cleanup;
 use iprotate::config::{self, command_exists, Config, Ctx, Mode};
 use iprotate::daemon;
+use iprotate::install;
 use iprotate::history::{apps_state_has, log_event, plugin_state_has, remove_marker};
 use iprotate::plugins;
 use iprotate::policy::{self, remove_policy, ChromeWatchOp};
@@ -93,6 +94,9 @@ fn want_terminal_reexec(ctx: &Ctx) -> bool {
         | Mode::Off
         | Mode::Setup
         | Mode::Cleanup
+        | Mode::Install
+        | Mode::Uninstall
+        | Mode::Purge
         | Mode::Help
         | Mode::Daemon
         | Mode::V6Watchdog
@@ -700,6 +704,9 @@ fn main() {
             | Mode::ChromeLaunch
             | Mode::AppLaunch
             | Mode::BrowserLaunch
+            | Mode::Install
+            | Mode::Uninstall
+            | Mode::Purge
             | Mode::Help
     );
     if mode == Mode::Help {
@@ -708,7 +715,8 @@ fn main() {
     }
 
     if mode == Mode::Daemon {
-        let code = daemon::run_daemon(cfg.script.clone(), cfg.state_dir.clone());
+        let ctx = Ctx::new(cfg);
+        let code = daemon::run_daemon(ctx);
         std::process::exit(code);
     }
     if matches!(
@@ -763,6 +771,12 @@ fn main() {
     }
     if mode == Mode::ListApps {
         let res = apps::list_apps_mode(&ctx).map(|_| 0);
+        let code = result_to_exit(res);
+        cleanup_exit(&mut ctx, code);
+        std::process::exit(code);
+    }
+    if matches!(mode, Mode::Install | Mode::Uninstall | Mode::Purge) {
+        let res = install::run_mode(&mut ctx);
         let code = result_to_exit(res);
         cleanup_exit(&mut ctx, code);
         std::process::exit(code);
