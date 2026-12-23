@@ -1291,7 +1291,8 @@ BarWidget {
     owner: root
     open: root.popupOpen
     focusTarget: controls.searchFocusItem
-    contentWidth: popup.fittedContentWidth(Style.space(340))
+    padding: Math.max(0, Style.spacing.popupPadding - Style.space(6))
+    contentWidth: popup.fittedContentWidth(Style.space(328))
     contentHeight: popup.fittedContentHeight(controls.implicitHeight, Style.space(860))
 
     onOpenChanged: {

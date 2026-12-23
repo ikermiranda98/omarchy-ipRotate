@@ -385,8 +385,8 @@ Item {
 
     Column {
       id: contentColumn
-      x: Style.space(6)
-      width: flick.width - Style.space(12)
+      x: 0
+      width: flick.width
       spacing: Style.space(12)
 
       // Top bar: Network disclosure on the left and independent action
