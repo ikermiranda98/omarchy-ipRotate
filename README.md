@@ -22,41 +22,27 @@ without restarting the desktop.
 
 - Omarchy on Arch Linux with `omarchy` and `omarchy-shell`
 - An interactive terminal and `sudo` for one-time setup and uninstall
-- `bash`, `git`, `jq`, `curl` (or `wget`)
-- Rust toolchain (`cargo` and `rustc`)
-- `nftables` and Cloudflare WARP (`cloudflare-warp-bin`); setup installs them
-  if missing
+- Internet connection
 
-Check required tools:
-
-```bash
-for c in curl bash jq git cargo omarchy; do command -v "$c" >/dev/null || echo "missing: $c"; done
-```
-
-Install the build tools on Arch:
-
-```bash
-sudo pacman -S --needed base-devel curl jq git rust
-```
+The install command checks and installs every missing package needed by the app:
+`jq`, `git`, `curl`, `rust`, `base-devel`, `nftables`, `iproute2`, `gum` and
+Cloudflare WARP (`cloudflare-warp-bin`). Existing tools such as a Rust toolchain
+installed through `rustup` are detected and reused.
 
 ## Install
 
-Run from an interactive terminal:
+Run from an interactive terminal. Copy and paste this single command; the
+installer checks dependencies, installs anything missing, builds the backend
+and prepares the system integration:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | bash
-```
-
-Without `curl`:
-
-```bash
-bash <(wget -qO- https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh)
+bash -c 'if ! command -v curl >/dev/null 2>&1; then sudo pacman -S --needed --noconfirm -- curl || exit 1; fi; curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | bash'
 ```
 
 Install without running automatic system setup:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | IPROTATE_NO_SETUP=1 bash
+bash -c 'if ! command -v curl >/dev/null 2>&1; then sudo pacman -S --needed --noconfirm -- curl || exit 1; fi; curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | IPROTATE_NO_SETUP=1 bash'
 ```
 
 If automatic setup could not run, run it later from a terminal:
@@ -65,12 +51,13 @@ If automatic setup could not run, run it later from a terminal:
 ~/.config/omarchy/plugins/omarchy-iprotate/helper/omarchy-iprotate --setup
 ```
 
-The installer adds or updates the git-managed plugin, builds the Rust helper,
-installs the launcher and icon, enables the bar widget and initializes fresh
-preferences so every app starts inside WARP. Setup asks for `sudo` once and
-installs missing packages, nftables rules, systemd units, root binaries and the
-limited passwordless sudoers rule. The first rotation or Turn on enables and
-starts the IPv4-block units, starts `warp-svc` and registers WARP if needed.
+The installer checks and installs missing dependencies, adds or updates the
+git-managed plugin, builds the Rust helper, installs the launcher and icon,
+enables the bar widget and initializes fresh preferences so every app starts
+inside WARP. Setup asks for `sudo` once and installs any remaining runtime
+packages, nftables rules, systemd units, root binaries and the limited
+passwordless sudoers rule. The first rotation or Turn on enables and starts the
+IPv4-block units, starts `warp-svc` and registers WARP if needed.
 
 ## Update, uninstall and purge
 

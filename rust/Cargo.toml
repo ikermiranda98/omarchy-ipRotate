@@ -1,6 +1,6 @@
 [package]
 name = "iprotate"
-version = "4.0.1"
+version = "4.0.2"
 edition = "2021"
 description = "Cloudflare WARP IPv6 egress rotator and app/plugin bypass helper for Omarchy"
 license = "GPL-3.0-only"

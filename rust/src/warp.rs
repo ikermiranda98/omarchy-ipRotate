@@ -83,19 +83,31 @@ fn run_tool(program: &str, args: &[&str], cwd: Option<&Path>) -> Res<bool> {
     Ok(matches!(status, Ok(s) if s.success()))
 }
 
+fn ensure_pacman_package(ctx: &mut Ctx, package: &str, commands: &[&str]) -> Res<()> {
+    if commands.iter().all(|c| command_exists(c)) {
+        return Ok(());
+    }
+    ctx.cfg.say(&format!("instalando {}...", package));
+    let ok = run_tool(
+        "sudo",
+        &["pacman", "-S", "--needed", "--noconfirm", "--", package],
+        None,
+    )?;
+    if !ok {
+        return app_err(&format!("no pude instalar {}", package));
+    }
+    for c in commands {
+        if !command_exists(c) {
+            return app_err(&format!("no encuentro {} tras instalar {}", c, package));
+        }
+    }
+    Ok(())
+}
+
 pub fn ensure_packages(ctx: &mut Ctx) -> Res<()> {
-    if !command_exists("curl") {
-        let ok = run_tool("sudo", &["pacman", "-S", "--needed", "--noconfirm", "curl"], None)?;
-        if !ok {
-            return app_err("no pude instalar curl");
-        }
-    }
-    if ctx.cfg.force_v6 && !command_exists("nft") {
-        let ok = run_tool("sudo", &["pacman", "-S", "--needed", "--noconfirm", "nftables"], None)?;
-        if !ok {
-            return app_err("no pude instalar nftables");
-        }
-    }
+    ensure_pacman_package(ctx, "curl", &["curl"])?;
+    ensure_pacman_package(ctx, "nftables", &["nft"])?;
+    ensure_pacman_package(ctx, "iproute2", &["ip", "ss"])?;
     if command_exists("warp-cli") {
         return Ok(());
     }
@@ -103,7 +115,15 @@ pub fn ensure_packages(ctx: &mut Ctx) -> Res<()> {
     if !command_exists("git") || !command_exists("makepkg") {
         let ok = run_tool(
             "sudo",
-            &["pacman", "-S", "--needed", "--noconfirm", "base-devel", "git"],
+            &[
+                "pacman",
+                "-S",
+                "--needed",
+                "--noconfirm",
+                "--",
+                "base-devel",
+                "git",
+            ],
             None,
         )?;
         if !ok {

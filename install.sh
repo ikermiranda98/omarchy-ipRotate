@@ -41,27 +41,126 @@ fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
 command -v omarchy >/dev/null 2>&1 ||
   fail "Omarchy is required (the omarchy command was not found)."
-command -v jq >/dev/null 2>&1 || fail "jq is required."
-command -v git >/dev/null 2>&1 || fail "git is required."
 
 find_cargo() {
-  if [[ -n "${CARGO:-}" && -x "$CARGO" ]]; then
+  local c
+  if [[ -n "${CARGO:-}" && -x "$CARGO" ]] && "$CARGO" --version >/dev/null 2>&1; then
     printf '%s\n' "$CARGO"
     return 0
   fi
-  if command -v cargo >/dev/null 2>&1; then
-    command -v cargo
+  if c="$(command -v cargo 2>/dev/null)" && [[ -x "$c" ]] &&
+     "$c" --version >/dev/null 2>&1; then
+    printf '%s\n' "$c"
     return 0
   fi
-  local c
   for c in "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" "$HOME/.cargo/bin/cargo" /usr/bin/cargo; do
-    if [[ -x "$c" ]]; then
+    if [[ -x "$c" ]] && "$c" --version >/dev/null 2>&1; then
       printf '%s\n' "$c"
       return 0
     fi
   done
   return 1
 }
+
+find_rustc() {
+  local c
+  if [[ -n "${RUSTC:-}" && -x "$RUSTC" ]] && "$RUSTC" --version >/dev/null 2>&1; then
+    printf '%s\n' "$RUSTC"
+    return 0
+  fi
+  if c="$(command -v rustc 2>/dev/null)" && [[ -x "$c" ]] &&
+     "$c" --version >/dev/null 2>&1; then
+    printf '%s\n' "$c"
+    return 0
+  fi
+  for c in "${CARGO_HOME:-$HOME/.cargo}/bin/rustc" "$HOME/.cargo/bin/rustc" /usr/bin/rustc; do
+    if [[ -x "$c" ]] && "$c" --version >/dev/null 2>&1; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+run_sudo() {
+  if [[ -t 0 ]]; then
+    sudo "$@"
+  elif (exec </dev/tty) 2>/dev/null; then
+    sudo "$@" </dev/tty
+  else
+    sudo -n "$@"
+  fi
+}
+
+ensure_install_dependencies() {
+  local c pkg cargo rustc
+  local -a pkgs=()
+  local -A seen=()
+
+  add_pkg() {
+    pkg="$1"
+    [[ -n "$pkg" ]] || return 0
+    if [[ -z "${seen[$pkg]+x}" ]]; then
+      seen[$pkg]=1
+      pkgs+=("$pkg")
+    fi
+  }
+
+  say "Checking required packages..."
+  command -v jq >/dev/null 2>&1 || add_pkg jq
+  command -v git >/dev/null 2>&1 || add_pkg git
+  command -v curl >/dev/null 2>&1 || add_pkg curl
+  command -v nft >/dev/null 2>&1 || add_pkg nftables
+  if ! command -v ip >/dev/null 2>&1 || ! command -v ss >/dev/null 2>&1; then
+    add_pkg iproute2
+  fi
+  if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
+    add_pkg base-devel
+  fi
+  command -v make >/dev/null 2>&1 || add_pkg base-devel
+  command -v gum >/dev/null 2>&1 || add_pkg gum
+  cargo="$(find_cargo || true)"
+  rustc="$(find_rustc || true)"
+  if [[ -z "$cargo" || -z "$rustc" ]]; then
+    add_pkg rust
+  fi
+
+  if (( ${#pkgs[@]} > 0 )); then
+    command -v pacman >/dev/null 2>&1 ||
+      fail "pacman is required to install missing packages: ${pkgs[*]}"
+    command -v sudo >/dev/null 2>&1 ||
+      fail "sudo is required to install missing packages: ${pkgs[*]}"
+    say "Installing missing packages: ${pkgs[*]}"
+    run_sudo pacman -S --needed --noconfirm -- "${pkgs[@]}" ||
+      fail "could not install missing packages: ${pkgs[*]}"
+    hash -r 2>/dev/null || true
+    cargo="$(find_cargo || true)"
+    rustc="$(find_rustc || true)"
+  else
+    say "Required packages are already installed."
+  fi
+
+  for c in jq git curl nft ip ss gum; do
+    command -v "$c" >/dev/null 2>&1 ||
+      fail "required command '$c' is missing after dependency setup"
+  done
+  if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
+    fail "a C compiler is required to build the Rust backend"
+  fi
+  command -v make >/dev/null 2>&1 ||
+    fail "make is required to build Rust dependencies"
+  [[ -n "$cargo" ]] || fail "cargo is required to build the Rust backend"
+  [[ -n "$rustc" ]] || fail "rustc is required to build the Rust backend"
+}
+
+if (( ! UNINSTALL )); then
+  command -v omarchy-shell >/dev/null 2>&1 ||
+    fail "Omarchy Shell is required (the omarchy-shell command was not found)."
+  ensure_install_dependencies
+fi
+
+command -v jq >/dev/null 2>&1 || fail "jq is required."
+command -v git >/dev/null 2>&1 || fail "git is required."
 
 build_helper() {
   local cargo="$1" cargo_dir
@@ -434,7 +533,12 @@ system_prepared() {
   [[ -x "$sysbin" &&
      -e /etc/nftables.d/warpv6.nft &&
      -x "$TARGET/helper/omarchy-iprotate" ]] &&
-    cmp -s "$sysbin" "$TARGET/helper/omarchy-iprotate"
+    cmp -s "$sysbin" "$TARGET/helper/omarchy-iprotate" &&
+    command -v warp-cli >/dev/null 2>&1 &&
+    command -v nft >/dev/null 2>&1 &&
+    command -v ip >/dev/null 2>&1 &&
+    command -v ss >/dev/null 2>&1 &&
+    command -v curl >/dev/null 2>&1
 }
 
 run_automatic_setup() {
