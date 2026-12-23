@@ -5,6 +5,17 @@ WARP status and egress addresses, forces IPv6 egress, rotates the WARP IP,
 switches WARP power, and excludes apps, browsers and Omarchy plugins from WARP
 without restarting the desktop.
 
+## Releases
+
+- **v2.0.0 (current) — Rust rewrite.** Native Rust backend with automatic
+  dependency installation, IPv6 egress enforcement, hot app/plugin/Chrome
+  exclusions and complete uninstall/purge.
+- **v1.1.0** — Initial Rust backend with IPv6 enforcement, hot exclusions and
+  Chrome bypass recovery.
+- **v1.0.1** — QML widget and Python helper with per-app and per-plugin
+  exclusions.
+- **v1.0.0** — Original shell-script release.
+
 ## Features
 
 - Rotates the WARP egress IP with reconnect retries, tunnel key rotation and a
