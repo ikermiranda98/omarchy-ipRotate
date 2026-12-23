@@ -425,8 +425,11 @@ pub fn install_sudoers(ctx: &Ctx) -> Res<()> {
         return app_err("sudoers no validaba con la regla; la he retirado");
     }
     let _ = run_capture_secs("sudo", &["-k".into()], 10, &[]);
+    // Record that the rule file was installed even if sudoers does not include
+    // it yet, so `--cleanup` knows to remove the file instead of leaving an
+    // inactive /etc/sudoers.d/omarchy-iprotate behind.
+    write_rule_sum(ctx);
     if rule_works(ctx) {
-        write_rule_sum(ctx);
         let _ = fs::remove_file(&ctx.cfg.rule_off_file);
         ctx.cfg.say("listo: omarchy-iprotate ya no pide contraseña al rotar");
     } else {

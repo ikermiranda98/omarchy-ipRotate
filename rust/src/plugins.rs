@@ -59,7 +59,7 @@ fn meta_clean(value: &str) -> String {
     lines.join(" ").trim().to_string()
 }
 
-fn py_repr_string(s: &str) -> String {
+fn legacy_repr_string(s: &str) -> String {
     let mut out = String::from("'");
     for ch in s.chars() {
         match ch {
@@ -75,7 +75,7 @@ fn py_repr_string(s: &str) -> String {
     out
 }
 
-fn py_repr(value: &serde_json::Value) -> String {
+fn legacy_repr(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Null => "None".to_string(),
         serde_json::Value::Bool(b) => {
@@ -86,22 +86,22 @@ fn py_repr(value: &serde_json::Value) -> String {
             }
         }
         serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::String(s) => py_repr_string(s),
+        serde_json::Value::String(s) => legacy_repr_string(s),
         serde_json::Value::Array(items) => {
-            let parts: Vec<String> = items.iter().map(py_repr).collect();
+            let parts: Vec<String> = items.iter().map(legacy_repr).collect();
             format!("[{}]", parts.join(", "))
         }
         serde_json::Value::Object(map) => {
             let parts: Vec<String> = map
                 .iter()
-                .map(|(k, v)| format!("{}: {}", py_repr_string(k), py_repr(v)))
+                .map(|(k, v)| format!("{}: {}", legacy_repr_string(k), legacy_repr(v)))
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }
     }
 }
 
-fn json_string_value(value: &serde_json::Value) -> String {
+fn json_display_value(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(s) => s.clone(),
         serde_json::Value::Null => String::new(),
@@ -112,7 +112,7 @@ fn json_string_value(value: &serde_json::Value) -> String {
                 "False".to_string()
             }
         }
-        other => py_repr(other),
+        other => legacy_repr(other),
     }
 }
 
@@ -131,7 +131,7 @@ pub fn manifest_metadata(path: &Path) -> (String, String, String) {
     };
     let get = |key: &str| -> String {
         let v = obj.get(key).cloned().unwrap_or(serde_json::Value::String(String::new()));
-        meta_clean(&json_string_value(&v))
+        meta_clean(&json_display_value(&v))
     };
     (get("id"), get("name"), get("description"))
 }
@@ -202,7 +202,7 @@ fn plugin_path_ignored(path: &str) -> bool {
     let base = path.rsplit('/').next().unwrap_or(path);
     matches!(
         base,
-        "env" | "sh" | "bash" | "dash" | "zsh" | "fish" | "python" | "python3" | "node"
+        "env" | "sh" | "bash" | "dash" | "zsh" | "fish" | "node"
             | "bun" | "perl" | "ruby" | "systemd-run" | "systemctl" | "journalctl"
             | "notify-send" | "test" | "omarchy" | "omarchy-shell" | "sudo" | "pkexec"
             | "curl" | "wget" | "awk" | "gawk" | "sed" | "grep" | "egrep" | "cat" | "head"

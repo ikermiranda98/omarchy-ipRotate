@@ -1027,7 +1027,7 @@ pub fn app_needles(ctx: &Ctx, id: &str) -> Option<(Vec<String>, String)> {
         };
     }
     match basename(&command) {
-        "sh" | "bash" | "dash" | "zsh" | "fish" | "python" | "python3" | "node" | "bun"
+        "sh" | "bash" | "dash" | "zsh" | "fish" | "node" | "bun"
         | "perl" | "ruby" => {
             return if !needles.is_empty() {
                 Some((needles, flatpak_id))

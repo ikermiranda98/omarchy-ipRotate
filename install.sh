@@ -111,6 +111,166 @@ refresh_desktop() {
     gtk-update-icon-cache -q -t -f "$DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
 }
 
+scrub_shell_config() {
+  local cfg="$CONFIG_HOME/omarchy/shell.json" tmp rc=0
+  [[ -f "$cfg" ]] || return 0
+  command -v jq >/dev/null 2>&1 || return 1
+  tmp=$(mktemp "${cfg}.XXXXXX") || return 1
+  if jq --arg id "$PLUGIN_ID" '
+    def is_ours:
+      if type == "object" then ((.id // "") == $id)
+      elif type == "string" then . == $id
+      else false end;
+    def drop_id: map(select(is_ours | not));
+    if (.bar? | type) == "object" then
+      (if .bar.id == $id then del(.bar.id) else . end)
+      | if (.bar.layout? | type) == "object" then
+          .bar.layout |= with_entries(
+            if (.value | type) == "array" then .value |= drop_id else . end
+          )
+        else . end
+    else . end
+    | if (.plugins? | type) == "array" then .plugins |= drop_id else . end
+    | if (.disabled? | type) == "array" then .disabled |= drop_id else . end
+    | if (.disabledPlugins? | type) == "array" then
+        .disabledPlugins |= drop_id
+        | if (.disabledPlugins | length) == 0 then del(.disabledPlugins) else . end
+      else . end
+  ' "$cfg" >"$tmp" 2>/dev/null; then
+    if cmp -s "$cfg" "$tmp"; then
+      rm -f "$tmp"
+    else
+      chmod --reference="$cfg" "$tmp" 2>/dev/null || true
+      if ! mv -f "$tmp" "$cfg"; then
+        rm -f "$tmp"
+        rc=1
+      fi
+    fi
+  else
+    rm -f "$tmp"
+    rc=1
+  fi
+  return "$rc"
+}
+
+cleanup_restored_files() {
+  local prewarm="$CONFIG_HOME/systemd/user/omarchy-browser-prewarm.service.d/10-chrome-warp-bypass.conf"
+  local apps="$DATA_HOME/applications"
+  local backup="$STATE_DIR/desktop-backup"
+  local marker="# Managed by omarchy-iprotate: plugin bypass"
+  local f id rc=0
+
+  rm -rf -- "$DATA_HOME/omarchy-iprotate" || rc=1
+  [[ -e "$DATA_HOME/omarchy-iprotate" || -L "$DATA_HOME/omarchy-iprotate" ]] && rc=1
+
+  if [[ -e "$prewarm" || -L "$prewarm" ]]; then
+    rm -f -- "$prewarm" || rc=1
+    [[ -e "$prewarm" || -L "$prewarm" ]] && rc=1
+  fi
+  rmdir "$(dirname "$prewarm")" 2>/dev/null || true
+
+  if [[ -d "$CONFIG_HOME/systemd/user" ]]; then
+    while IFS= read -r -d '' f; do
+      if grep -qF -- "$marker" "$f" 2>/dev/null; then
+        rm -f -- "$f" || rc=1
+        [[ -e "$f" ]] && rc=1
+        rmdir "$(dirname "$f")" 2>/dev/null || true
+      fi
+    done < <(find "$CONFIG_HOME/systemd/user" -mindepth 2 -maxdepth 2 \
+      -type f -name '10-iprotate-bypass.conf' -print0 2>/dev/null)
+  fi
+
+  if [[ -d "$backup" ]]; then
+    for f in "$backup"/*.orig; do
+      [[ -e "$f" ]] || continue
+      id=${f##*/}
+      id=${id%.orig}
+      if [[ -n "$id" ]] && install -d "$apps" 2>/dev/null &&
+         cp -f -- "$f" "$apps/$id" 2>/dev/null &&
+         [[ -e "$apps/$id" ]]; then
+        rm -f -- "$f" || rc=1
+      else
+        rc=1
+      fi
+    done
+    for f in "$backup"/*.none; do
+      [[ -e "$f" ]] || continue
+      id=${f##*/}
+      id=${id%.none}
+      if [[ -n "$id" ]]; then
+        if [[ -e "$apps/$id" || -L "$apps/$id" ]]; then
+          rm -f -- "$apps/$id" || rc=1
+        fi
+        if [[ ! -e "$apps/$id" && ! -L "$apps/$id" ]]; then
+          rm -f -- "$f" || rc=1
+        else
+          rc=1
+        fi
+      else
+        rc=1
+      fi
+    done
+    rmdir "$backup" 2>/dev/null || true
+    [[ -e "$backup" ]] && rc=1
+  fi
+
+  if [[ -d "$apps" ]]; then
+    while IFS= read -r -d '' f; do
+      if head -n 1 -- "$f" 2>/dev/null | grep -qF -- '# Managed by omarchy-iprotate:'; then
+        rm -f -- "$f" || rc=1
+        [[ -e "$f" ]] && rc=1
+      fi
+    done < <(find "$apps" -maxdepth 1 -type f -name '*.desktop' -print0 2>/dev/null)
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+  return "$rc"
+}
+
+kill_helper_daemon() {
+  local want="$TARGET/helper/omarchy-iprotate" d
+  local -a pids=() args=()
+  _find_helper_daemons() {
+    pids=()
+    for d in /proc/[0-9]*; do
+      [[ -r "$d/cmdline" ]] || continue
+      args=()
+      mapfile -d '' -t args < "$d/cmdline" 2>/dev/null || true
+      if [[ ${#args[@]} -eq 2 && ${args[0]:-} == "$want" && ${args[1]:-} == "--daemon" ]]; then
+        pids+=("${d#/proc/}")
+      fi
+    done
+  }
+  for ((i = 0; i < 40; i++)); do
+    _find_helper_daemons
+    (( ${#pids[@]} == 0 )) && return 0
+    for pid in "${pids[@]}"; do
+      kill "$pid" 2>/dev/null || true
+    done
+    sleep 0.05
+  done
+  _find_helper_daemons
+  for pid in "${pids[@]}"; do
+    kill -9 "$pid" 2>/dev/null || true
+  done
+  sleep 0.05
+  _find_helper_daemons
+  (( ${#pids[@]} == 0 ))
+}
+
+run_cleanup() {
+  local helper="$1"
+  if [[ -t 0 ]]; then
+    "$helper" --cleanup
+  elif (exec </dev/tty) 2>/dev/null; then
+    "$helper" --cleanup </dev/tty
+  else
+    "$helper" --cleanup
+  fi
+}
+
 if (( UNINSTALL )); then
   if (( ! ASSUME_YES )); then
     if [[ -t 0 ]]; then
@@ -125,31 +285,92 @@ if (( UNINSTALL )); then
       fail "refusing to uninstall without confirmation; pass --yes"
     fi
   fi
+
+  failed=0
   HELPER="$TARGET/helper/omarchy-iprotate"
   if [[ -x "$HELPER" ]]; then
     say "Removing system files, nftables rules, services and app overrides"
-    if ! "$HELPER" --cleanup; then
+    if ! run_cleanup "$HELPER"; then
       say "warning: the system integration could not be removed completely (sudo needed)"
+      failed=1
     fi
   else
     say "warning: $HELPER not found; skipping system integration cleanup"
+    failed=1
   fi
-  if plugin_listed; then
-    say "Removing $PLUGIN_ID"
-    omarchy plugin remove "$PLUGIN_ID" --yes || true
-  elif [[ -e "$TARGET" ]]; then
-    rm -rf "$TARGET"
+  if ! cleanup_restored_files; then
+    say "warning: some user files or overrides could not be restored/removed"
+    failed=1
+  fi
+
+  remove_failed=0
+  if plugin_listed || [[ -e "$TARGET" || -L "$TARGET" ]]; then
+    if plugin_listed && [[ -e "$TARGET" || -L "$TARGET" ]]; then
+      say "Removing $PLUGIN_ID"
+      if ! omarchy plugin remove "$PLUGIN_ID" --yes; then
+        say "warning: omarchy plugin remove failed; removing $TARGET manually"
+        remove_failed=1
+      fi
+    else
+      remove_failed=1
+    fi
+    if (( remove_failed )); then
+      omarchy-shell shell setPluginEnabled "$PLUGIN_ID" false >/dev/null 2>&1 || true
+      rm -rf -- "$TARGET"
+      if [[ -e "$TARGET" || -L "$TARGET" ]]; then
+        fail "could not remove $TARGET"
+      fi
+      omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+    fi
+  fi
+  if [[ -e "$TARGET" || -L "$TARGET" ]]; then
+    omarchy-shell shell setPluginEnabled "$PLUGIN_ID" false >/dev/null 2>&1 || true
+    rm -rf -- "$TARGET"
+    if [[ -e "$TARGET" || -L "$TARGET" ]]; then
+      fail "could not remove $TARGET"
+    fi
     omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
   fi
+  if ! scrub_shell_config; then
+    say "warning: could not scrub $PLUGIN_ID from shell.json"
+    failed=1
+  fi
+  omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+  if plugin_listed; then
+    say "warning: $PLUGIN_ID is still listed by omarchy-shell; restart the shell to refresh"
+  fi
+  if ! kill_helper_daemon; then
+    say "warning: a leftover helper daemon is still running"
+    failed=1
+  fi
+
   remove_entry
   refresh_desktop
-  if (( PURGE )); then
-    rm -rf "$STATE_DIR"
-    say "Removed completely, including saved state and history."
-  else
-    say "Removed. Saved preferences/history in ~/.local/state/omarchy-iprotate were kept (use --purge to delete them)."
+  if [[ -e "$DATA_HOME/applications/$PLUGIN_ID.desktop" ||
+        -e "$DATA_HOME/icons/hicolor/scalable/apps/$PLUGIN_ID.svg" ]]; then
+    say "warning: launcher or icon could not be removed"
+    failed=1
   fi
-  exit 0
+
+  if (( PURGE )); then
+    rm -rf -- "$STATE_DIR"
+    if [[ -e "$STATE_DIR" ]]; then
+      say "warning: could not remove $STATE_DIR"
+      failed=1
+    fi
+    if (( failed == 0 )); then
+      say "Removed completely, including saved state and history."
+    else
+      say "Removed with warnings; review the messages above."
+    fi
+  else
+    if (( failed == 0 )); then
+      say "Removed. Saved preferences/history in ~/.local/state/omarchy-iprotate were kept (use --purge to delete them)."
+    else
+      say "Removed with warnings; saved preferences/history in ~/.local/state/omarchy-iprotate were kept."
+    fi
+  fi
+  exit "$failed"
 fi
 
 if [[ -e "$TARGET" ]]; then
