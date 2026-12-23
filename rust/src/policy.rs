@@ -1,5 +1,7 @@
 use std::fs;
-use std::time::Duration;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::config::{command_exists, which, Ctx};
 use crate::sudoers::{sudo_nopasswd_can, sudo_run};
@@ -471,8 +473,9 @@ pub fn chrome_nft_unit_content(ctx: &Ctx) -> String {
 
 pub fn chrome_watch_unit_content(ctx: &Ctx) -> String {
     format!(
-        "[Unit]\nDescription=Keep Chrome bypass allows in WARP nft table\nPartOf={bypass}\nAfter={bypass}\n\n[Service]\nType=simple\nExecStart={watch_bin} --chrome-watch watch\nExecStopPost={watch_bin} --chrome-watch cleanup\nRestart=always\nRestartSec=2\n",
+        "[Unit]\nDescription=Keep Chrome bypass allows in WARP nft table\nPartOf={bypass}\nAfter={bypass}\n\n[Service]\nType=simple\nEnvironment=WARP_CHROME_SLICE_PATH={slice_path}\nExecStart={watch_bin} --chrome-watch watch\nExecStopPost={watch_bin} --chrome-watch cleanup\nRestart=always\nRestartSec=2\n",
         bypass = ctx.cfg.chrome_bypass_unit,
+        slice_path = ctx.cfg.chrome_slice_path,
         watch_bin = ctx.cfg.chrome_watch_bin.display(),
     )
 }
@@ -696,14 +699,124 @@ pub enum ChromeWatchOp {
     Watch,
 }
 
+struct ChromeWatchHeal {
+    initialized: bool,
+    was_table_present: bool,
+    bound_id: Option<u64>,
+    last_start_attempt: Option<Instant>,
+}
+
+fn chrome_slice_id(ctx: &Ctx) -> Option<u64> {
+    let path = PathBuf::from("/sys/fs/cgroup").join(&ctx.cfg.chrome_slice_path);
+    let meta = fs::metadata(path).ok()?;
+    if meta.is_dir() {
+        Some(meta.ino())
+    } else {
+        None
+    }
+}
+
+fn load_chrome_nft_table(ctx: &Ctx) -> Res<bool> {
+    if !ctx.cfg.chrome_nft_file.is_file() {
+        return Ok(false);
+    }
+    let _ = run_nft(&[
+        "delete".to_string(),
+        "table".to_string(),
+        "inet".to_string(),
+        ctx.cfg.chrome_nft_table.clone(),
+    ])?;
+    let file = ctx.cfg.chrome_nft_file.to_string_lossy().to_string();
+    let r = run_nft(&["-f".to_string(), file])?;
+    Ok(r.success)
+}
+
+// La regla `socket cgroupv2` de nftables resuelve el slice a un ID de cgroup
+// al cargarla: falla si el slice aún no existe (arranque temprano antes del
+// login) y deja de aplicarse si el slice se destruye y se vuelve a crear.
+// El vigilante corre como root desde el arranque, así que espera a que exista
+// el slice, arranca chromebypass.service si falló y recarga la tabla cuando el
+// ID del slice cambia.
+fn heal_chrome_table(ctx: &Ctx, state: &mut ChromeWatchHeal) -> Res<()> {
+    if euid() != 0 {
+        return Ok(());
+    }
+    let mut table_present = chrome_watch_has_table(&ctx.cfg.chrome_nft_table)?;
+    let slice_id = chrome_slice_id(ctx);
+    if !state.initialized {
+        state.initialized = true;
+        state.bound_id = if table_present { slice_id } else { None };
+        state.was_table_present = table_present;
+    } else if table_present && !state.was_table_present {
+        // La tabla se acaba de cargar (normalmente por chromebypass.service).
+        state.bound_id = slice_id;
+    }
+
+    let parent_active = systemctl_is_active(&ctx.cfg.chrome_bypass_unit)?;
+    if table_present {
+        if slice_id != state.bound_id {
+            match slice_id {
+                Some(id) if parent_active => {
+                    if load_chrome_nft_table(ctx)? {
+                        state.bound_id = Some(id);
+                    }
+                }
+                Some(id) => {
+                    // Se arrancará el padre abajo; él recargará la tabla.
+                    state.bound_id = Some(id);
+                }
+                None => state.bound_id = None,
+            }
+        }
+    } else {
+        state.bound_id = None;
+        if parent_active && slice_id.is_some() && load_chrome_nft_table(ctx)? {
+            table_present = true;
+            state.bound_id = slice_id;
+        }
+    }
+
+    if !parent_active && slice_id.is_some() {
+        let now = Instant::now();
+        let can_retry = state
+            .last_start_attempt
+            .map(|t| now.duration_since(t) >= Duration::from_secs(10))
+            .unwrap_or(true);
+        if can_retry && systemctl_is_enabled(&ctx.cfg.chrome_bypass_unit)? {
+            state.last_start_attempt = Some(now);
+            let _ = run_capture_secs(
+                "systemctl",
+                &[
+                    "--no-block".to_string(),
+                    "start".to_string(),
+                    ctx.cfg.chrome_bypass_unit.clone(),
+                ],
+                10,
+                &[],
+            )?;
+        }
+    }
+    state.was_table_present = table_present;
+    Ok(())
+}
+
 pub fn run_chrome_watch(ctx: &Ctx, op: ChromeWatchOp) -> Res<()> {
     match op {
         ChromeWatchOp::Sync => sync_chrome_rules(ctx),
         ChromeWatchOp::Cleanup => del_chrome_rules(ctx),
-        ChromeWatchOp::Watch => loop {
-            sync_chrome_rules(ctx)?;
-            sleep_ms(1000)?;
-        },
+        ChromeWatchOp::Watch => {
+            let mut heal = ChromeWatchHeal {
+                initialized: false,
+                was_table_present: false,
+                bound_id: None,
+                last_start_attempt: None,
+            };
+            loop {
+                heal_chrome_table(ctx, &mut heal)?;
+                sync_chrome_rules(ctx)?;
+                sleep_ms(1000)?;
+            }
+        }
     }
 }
 

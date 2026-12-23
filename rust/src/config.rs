@@ -608,10 +608,12 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/etc/sudoers.d/omarchy-iprotate")),
             chrome_slice: "chromebypass.slice".to_string(),
-            chrome_slice_path: format!(
-                "user.slice/user-{}.slice/user@{}.service/chromebypass.slice",
-                uid, uid
-            ),
+            chrome_slice_path: env_nonempty("WARP_CHROME_SLICE_PATH").unwrap_or_else(|| {
+                format!(
+                    "user.slice/user-{}.slice/user@{}.service/chromebypass.slice",
+                    uid, uid
+                )
+            }),
             chrome_nft_table: "chrome_bypass".to_string(),
             chrome_nft_file: env_nonempty("WARP_CHROME_NFT_FILE")
                 .map(PathBuf::from)

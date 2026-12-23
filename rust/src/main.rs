@@ -316,13 +316,29 @@ fn run_cli(ctx: &mut Ctx) -> Res<i32> {
                     true,
                 );
             }
-            if let Ok(true) = policy::systemctl_is_active(&ctx.cfg.chrome_bypass_unit) {
+            let bypass_active =
+                policy::systemctl_is_active(&ctx.cfg.chrome_bypass_unit).unwrap_or(false);
+            if bypass_active {
                 let _ = sudoers::sudo_run(
                     ctx,
                     &[
                         "systemctl".into(),
                         "restart".into(),
                         ctx.cfg.chrome_bypass_unit.clone(),
+                    ],
+                    true,
+                );
+            } else if policy::systemctl_is_active(&ctx.cfg.chrome_watch_unit).unwrap_or(false) {
+                // Migración desde el vigilante bash o unidad actualizada: si el
+                // padre falló (p. ej. slice ausente al arrancar), reiniciar el
+                // vigilante lo deja ejecutando el binario nuevo y él recupera
+                // chromebypass.service en cuanto exista el slice.
+                let _ = sudoers::sudo_run(
+                    ctx,
+                    &[
+                        "systemctl".into(),
+                        "restart".into(),
+                        ctx.cfg.chrome_watch_unit.clone(),
                     ],
                     true,
                 );
