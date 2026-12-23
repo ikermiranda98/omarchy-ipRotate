@@ -7,13 +7,9 @@ without restarting the desktop.
 
 ## Releases
 
-- **v2.0.0 (current) — Rust rewrite.** Native Rust backend with automatic
+- **v1.1.0 (current) — Rust rewrite.** Native Rust backend with automatic
   dependency installation, IPv6 egress enforcement, hot app/plugin/Chrome
   exclusions and complete uninstall/purge.
-- **v1.1.0** — Initial Rust backend with IPv6 enforcement, hot exclusions and
-  Chrome bypass recovery.
-- **v1.0.1** — QML widget and Python helper with per-app and per-plugin
-  exclusions.
 - **v1.0.0** — Original shell-script release.
 
 ## Features
