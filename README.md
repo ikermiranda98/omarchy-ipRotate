@@ -5,6 +5,9 @@ WARP status and egress addresses, forces IPv6 egress, rotates the WARP IP,
 switches WARP power, and excludes apps, browsers and Omarchy plugins from WARP
 without restarting the desktop.
 
+Built with **Rust** (backend), **QML** (Omarchy bar widget) and **Shell**
+(installer bootstrap).
+
 ## Releases
 
 - **v1.1.1 (current) — Rust optimization.** In-process daemon status/apps,
