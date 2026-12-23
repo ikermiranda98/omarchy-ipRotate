@@ -26,7 +26,7 @@ BarWidget {
   property bool popupOpen: false
   property bool markerPresent: false
   property string markerRaw: ""
-  property real orbitAngle: 0
+  property real orbitAngle: 280
   property bool crashActive: false
   property real crashProgress: 0
   property real impactProgress: 0
@@ -58,6 +58,13 @@ BarWidget {
     [0.11, 0.79]
   ]
   property string crashOutcome: "crash"
+  // Tangential direction at the last landing, reused as the departure
+  // direction when turning off so the dot leaves the way it arrived.
+  property real crashTangentX: 0
+  property real crashTangentY: -1
+  // After a failed rotation the parked dot keeps a red ember that decays
+  // back to green, so the failure stays visible for a moment.
+  property real failTint: 0
   property bool crashStartsBehind: false
   property real crashEmergeAt: 0
 
@@ -88,11 +95,13 @@ BarWidget {
   readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property color planetColor: barForeground
   readonly property color urgentColor: bar ? bar.urgent : Commons.Color.urgent
-  readonly property color impactColor: "#32e874"
-  readonly property color impactDeepColor: "#10a146"
+  // Brand greens tinted toward the theme accent, so the icon follows the
+  // palette without losing its green/red language.
+  readonly property color impactColor: Util.mix("#32e874", Commons.Color.accent, 0.18)
+  readonly property color impactDeepColor: Util.mix("#10a146", Commons.Color.accent, 0.15)
   readonly property color satelliteColor: Qt.lighter(root.impactColor, 1.12)
-  readonly property color fireColor: "#ff453a"
-  readonly property color fireDeepColor: "#c91818"
+  readonly property color fireColor: Util.mix("#ff453a", root.urgentColor, 0.22)
+  readonly property color fireDeepColor: Util.mix("#c91818", root.urgentColor, 0.3)
   readonly property color fireHotColor: "#ff8c82"
   readonly property color turnOffDotColor: Util.mix(root.satelliteColor,
     root.urgentColor, Math.min(1, root.turnOffReturn))
@@ -106,6 +115,7 @@ BarWidget {
   property bool turnOnActive: false
   property bool turnOnLanding: false
   property real turnOnLap: 0
+  property real turnOnStartAngle: 0
   property bool turnOffActive: false
   property real turnOffReturn: 0
   property real turnOffLap: 0
@@ -124,7 +134,9 @@ BarWidget {
   readonly property real orbitTilt: -25
   // Start (and loop) with the satellite hidden behind the planet so it
   // emerges from the far limb instead of popping into view.
-  readonly property real orbitStartAngle: 280
+  // Mutable: each rotation re-aims the orbit start at the parked dot so the
+  // satellite lifts off from where it sits instead of teleporting here.
+  property real orbitStartAngle: 280
   // Remaining disconnected ring as the satellite erases it behind its path
   // during the first revolution. Turn on uses the same sweep via turnOnLap.
   readonly property real ringEraseProgress: turnOnActive ? turnOnLap : ringErase
@@ -174,6 +186,21 @@ BarWidget {
     var dy = localX * Math.sin(tilt) + localY * Math.cos(tilt)
     var length = Math.sqrt(dx * dx + dy * dy) || 1
     return { x: dx / length, y: dy / length }
+  }
+
+  // Orbit angle whose point is closest to (px, py): the satellite lifts off
+  // from the parked dot instead of teleporting to a fixed start angle.
+  function nearestOrbitAngle(px, py) {
+    var best = orbitStartAngle
+    var bd = Infinity
+    for (var a = 0; a < 360; a += 2) {
+      var p = orbitPoint(a)
+      var dx = p.x - px
+      var dy = p.y - py
+      var dd = dx * dx + dy * dy
+      if (dd < bd) { bd = dd; best = a }
+    }
+    return best
   }
 
   function crashPoint(progress) {
@@ -243,8 +270,12 @@ BarWidget {
     turnOffStartY = start.y
     turnOffTargetX = target.x
     turnOffTargetY = target.y
-    turnOffControlX = midX + dx / dist * lift
-    turnOffControlY = midY + dy / dist * lift
+    // Blend the radial lift with a departure along the last landing
+    // tangent, so the dot leaves in the direction it arrived from.
+    var depX = start.x + crashTangentX * planetRadius * 0.9
+    var depY = start.y + crashTangentY * planetRadius * 0.9
+    turnOffControlX = ((midX + dx / dist * lift) + depX) / 2
+    turnOffControlY = ((midY + dy / dist * lift) + depY) / 2
     ringErase = 0
     turnOffReturn = 0
     turnOffLap = 0
@@ -279,8 +310,11 @@ BarWidget {
   function startTurnOnAnimation() {
     turnOnLanding = false
     turnOnLap = 0
+    // Lap progress is derived from orbitAngle (see onOrbitAngleChanged),
+    // so capture the start angle before the orbit animation begins.
+    turnOnStartAngle = orbitAngle
+    orbitStartAngle = orbitAngle
     turnOnActive = true
-    turnOnLapAnimation.restart()
   }
 
   function maybeLandTurnOn() {
@@ -297,7 +331,6 @@ BarWidget {
   }
 
   function finishTurnOnAnimation() {
-    turnOnLapAnimation.stop()
     turnOnActive = false
     turnOnLanding = false
     turnOnLap = 0
@@ -307,7 +340,6 @@ BarWidget {
     if (!turnOnActive)
       return
     var hadLanding = turnOnLanding || crashActive
-    turnOnLapAnimation.stop()
     turnOnActive = false
     turnOnLanding = false
     turnOnLap = 0
@@ -337,7 +369,14 @@ BarWidget {
     var start = orbitPoint(orbitAngle)
     var cx = rotatingVisual.width / 2
     var cy = rotatingVisual.height / 2
-    var spot = landSpots[Math.floor(Math.random() * landSpots.length)]
+    // Random among the five land spots nearest the satellite: the landing
+    // stays surprising, but the path stays short and mostly on the front.
+    var ranked = landSpots.map(function(s, i) {
+      var dx = cx + s[0] * planetRadius - start.x
+      var dy = cy + s[1] * planetRadius - start.y
+      return { i: i, d: dx * dx + dy * dy }
+    }).sort(function(a, b) { return a.d - b.d }).slice(0, 5)
+    var spot = landSpots[ranked[Math.floor(Math.random() * ranked.length)].i]
     var startsBehind = Math.sin(orbitAngle * Math.PI / 180) < 0
     crashStartX = start.x
     crashStartY = start.y
@@ -346,6 +385,9 @@ BarWidget {
     impactPointX = crashTargetX
     impactPointY = crashTargetY
     hasImpactPoint = true
+    var tangent = orbitTangent(orbitAngle)
+    crashTangentX = tangent.x
+    crashTangentY = tangent.y
     if (startsBehind) {
       // Leave orbit away from the planet first so the curve clears the limb
       // behind it before bending toward the visible impact point.
@@ -354,7 +396,6 @@ BarWidget {
       crashControlX = cx + (start.x - cx) / r * reach
       crashControlY = cy + (start.y - cy) / r * reach
     } else {
-      var tangent = orbitTangent(orbitAngle)
       var kick = orbitRx * (0.12 + Math.random() * 0.22)
       crashControlX = start.x + tangent.x * kick
       crashControlY = start.y + tangent.y * kick
@@ -466,46 +507,64 @@ BarWidget {
 
   // One full diagonal turn around the still planet while a rotation or a
   // turn-on runs.
+  // Started/stopped imperatively by the handlers below so each run can
+  // begin at the parked dot's angle (no `from`: starts at the current value).
   NumberAnimation on orbitAngle {
-    running: root.spinActive || root.turnOnOrbiting
-    from: root.orbitStartAngle
+    id: orbitAnim
+    running: false
     to: root.orbitStartAngle + 360
     duration: Style.duration(root.orbitDuration)
     loops: Animation.Infinite
     easing.type: Easing.Linear
   }
 
-  // Turn on: the first lap erases the red ring behind the satellite. Once the
-  // ring is gone, wait for WARP to connect and then land.
-  NumberAnimation {
-    id: turnOnLapAnimation
-    target: root
-    property: "turnOnLap"
-    from: 0
-    to: 1
-    duration: Style.duration(root.orbitDuration)
-    loops: 1
-    easing.type: Easing.Linear
-    onFinished: root.maybeLandTurnOn()
-  }
+  // Turn-on lap and ring erase are derived from orbitAngle in
+  // onOrbitAngleChanged below, so the ring always erases exactly behind
+  // the satellite (single source of truth, no drift between animations).
 
-  // The disconnected ring is erased behind the satellite during its first
-  // revolution. It starts and ends in lockstep with orbitAngle.
+  // Restores the disconnected ring smoothly after a rotation instead of
+  // snapping it back to full.
   NumberAnimation {
-    id: ringEraseAnimation
+    id: ringRestoreAnimation
     target: root
     property: "ringErase"
-    from: 0
-    to: 1
-    duration: Style.duration(root.orbitDuration)
-    running: root.spinActive
-    loops: 1
-    easing.type: Easing.Linear
+    to: 0
+    duration: Style.duration(450)
+    easing.type: Easing.InOutCubic
   }
 
   onSpinActiveChanged: {
-    if (!spinActive)
-      root.ringErase = 0
+    if (spinActive) {
+      var parked = parkedPoint()
+      orbitStartAngle = nearestOrbitAngle(parked.x, parked.y)
+      orbitAngle = orbitStartAngle
+      if (!orbitAnim.running)
+        orbitAnim.start()
+    } else {
+      if (!turnOnOrbiting)
+        orbitAnim.stop()
+      if (ringErase > 0.001)
+        ringRestoreAnimation.restart()
+    }
+  }
+
+  onOrbitAngleChanged: {
+    if (turnOnActive && !turnOnLanding) {
+      turnOnLap = Math.max(0, Math.min(1, (orbitAngle - turnOnStartAngle) / 360))
+      if (turnOnLap >= 1)
+        maybeLandTurnOn()
+    } else if (spinActive) {
+      ringErase = Math.max(0, Math.min(1, (orbitAngle - orbitStartAngle) / 360))
+    }
+  }
+
+  onTurnOnOrbitingChanged: {
+    if (turnOnOrbiting) {
+      if (!orbitAnim.running)
+        orbitAnim.start()
+    } else if (!spinActive) {
+      orbitAnim.stop()
+    }
   }
 
   // Turn off: the parked dot flies back to the orbit while shifting from green
@@ -569,7 +628,7 @@ BarWidget {
       property: "ringBreath"
       from: 0
       to: 1
-      duration: Style.duration(1400)
+      duration: Style.duration(2300)
       easing.type: Easing.InOutSine
     }
     NumberAnimation {
@@ -577,7 +636,7 @@ BarWidget {
       property: "ringBreath"
       from: 1
       to: 0
-      duration: Style.duration(1400)
+      duration: Style.duration(2300)
       easing.type: Easing.InOutSine
     }
   }
@@ -589,13 +648,29 @@ BarWidget {
     from: 0
     to: 1
     duration: root.crashOutcome === "miss" ? Style.duration(760) : Style.duration(620)
-    easing.type: Easing.Linear
+    // Crash: a bezier curve with non-zero entry slope, so the satellite
+    // leaves the orbit at orbital speed and settles into the planet.
+    // Miss: flies out fast and decelerates as it fades.
+    easing.type: root.crashOutcome === "miss" ? Easing.OutCubic : Easing.BezierSpline
+    easing.bezierCurve: [[0, 0], [0.18, 0.34], [0.72, 0.8], [1, 1]]
     onFinished: {
-      if (root.crashOutcome === "crash")
+      if (root.crashOutcome === "crash") {
         impactAnimation.restart()
-      else
+      } else {
+        failTint = 1
         root.finishLanding()
+        failTintAnim.restart()
+      }
     }
+  }
+
+  NumberAnimation {
+    id: failTintAnim
+    target: root
+    property: "failTint"
+    to: 0
+    duration: Style.duration(1500)
+    easing.type: Easing.InOutCubic
   }
 
   NumberAnimation {
@@ -733,7 +808,7 @@ BarWidget {
         // glyph's cut-outs trim the painted area). The patch snaps to full
         // size in the first fifth of the impact, stays anchored at the hit
         // point and fades in place so the location is unmistakable.
-        readonly property real grow: Math.min(1, progress / 0.2)
+        readonly property real grow: Math.min(1, progress / 0.35)
         readonly property real reach: root.planetRadius * 0.56 * grow * (2 - grow)
         readonly property real fade: Math.pow(1 - progress, 0.55)
         readonly property color washColor: Util.mix(root.impactColor, root.impactDeepColor,
@@ -799,7 +874,7 @@ BarWidget {
       transformOrigin: Item.Center
       z: 1
       visible: root.ringVisible
-      opacity: root.canAnimate ? 0.35 + 0.6 * root.ringBreath : 0.85
+      opacity: root.canAnimate ? 0.55 + 0.3 * root.ringBreath : 0.85
 
       Shape {
         anchors.fill: parent
@@ -843,7 +918,7 @@ BarWidget {
       transformOrigin: Item.Center
       z: 4
       visible: root.ringVisible
-      opacity: root.canAnimate ? 0.35 + 0.6 * root.ringBreath : 0.85
+      opacity: root.canAnimate ? 0.55 + 0.3 * root.ringBreath : 0.85
 
       Shape {
         anchors.fill: parent
@@ -889,6 +964,8 @@ BarWidget {
       transformOrigin: Item.Center
       z: root.dotOnFront ? 4 : 1
       visible: root.spinActive || root.turnOnOrbiting
+      opacity: visible ? 1 : 0
+      Behavior on opacity { NumberAnimation { duration: Style.duration(200) } }
 
       Shape {
         anchors.fill: parent
@@ -1052,7 +1129,10 @@ BarWidget {
         x: root.crashTargetX - width / 2
         y: root.crashTargetY - height / 2
         color: Qt.lighter(root.impactColor, 1.3)
-        opacity: 0.95 * Math.pow(1 - progress, 1.6)
+        // Flash peaks at contact (15 % in) instead of starting at maximum.
+        opacity: 0.95 * (progress < 0.15
+          ? progress / 0.15
+          : Math.pow(1 - (progress - 0.15) / 0.85, 1.2))
       }
     }
 
@@ -1074,7 +1154,10 @@ BarWidget {
       x: centerX - width / 2
       y: centerY - height / 2
       z: returning || Math.sin(angle * Math.PI / 180) >= 0 ? 6 : 1
-      opacity: 0.95
+      // Fades out over the last stretch of the lap instead of vanishing
+      // when the turn-off animation finishes.
+      opacity: 0.95 * (root.turnOffLap > 0.8
+        ? Math.max(0, (1 - root.turnOffLap) / 0.2) : 1)
 
       Shape {
         anchors.fill: parent
@@ -1130,6 +1213,7 @@ BarWidget {
     Item {
       id: parkedDot
       readonly property real pulse: (1 + Math.cos(root.dotPhase * Math.PI * 2)) / 2
+      readonly property color tintColor: Util.mix(root.impactColor, root.fireColor, root.failTint)
       readonly property real dotSize: Math.max(2, Style.space(1.5))
       readonly property real centerX: root.hasImpactPoint
         ? root.impactPointX
@@ -1143,12 +1227,15 @@ BarWidget {
       x: centerX - width / 2
       y: centerY - height / 2
       z: 5
-      opacity: root.canAnimate ? 0.15 + 0.85 * pulse : 0.85
+      // The core dot never dims (it is the at-a-glance signal); only the
+      // halo breathes, between 55 % and full.
+      opacity: root.canAnimate ? 1 : 0.85
 
       // Unmasked radial halo keeps the glow perfectly centred on the dot,
       // even where the planet glyph has cut-outs.
       Shape {
         anchors.fill: parent
+        opacity: root.canAnimate ? 0.55 + 0.45 * parkedDot.pulse : 1
         antialiasing: true
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
@@ -1161,15 +1248,15 @@ BarWidget {
             focalY: parkedDot.height / 2
             GradientStop {
               position: 0.0
-              color: Util.alpha(root.impactColor, 0.75 * parkedDot.pulse)
+              color: Util.alpha(parkedDot.tintColor, 0.75)
             }
             GradientStop {
               position: 0.32
-              color: Util.alpha(root.impactColor, 0.38 * parkedDot.pulse)
+              color: Util.alpha(parkedDot.tintColor, 0.38)
             }
             GradientStop {
               position: 0.7
-              color: Util.alpha(root.impactDeepColor, 0.12 * parkedDot.pulse)
+              color: Util.alpha(root.impactDeepColor, 0.12)
             }
             GradientStop {
               position: 1.0
@@ -1192,7 +1279,7 @@ BarWidget {
         width: parkedDot.dotSize
         height: width
         radius: width / 2
-        color: root.satelliteColor
+        color: Util.mix(root.satelliteColor, root.fireColor, root.failTint)
       }
     }
   }
