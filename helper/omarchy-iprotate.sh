@@ -181,7 +181,15 @@ sudo_can() {
     # Los argumentos con caracteres que sudoers escapa no se pueden comparar
     # tal cual: en ese caso basta con el binario.
     [[ "$want" == *[\\,:=\(\)\*\[]* ]] && want="$bin"
-    sudo -n -l 2>/dev/null | grep -F 'NOPASSWD' | grep -qF -- "$want"
+    # Sin pipeline con grep -q: con pipefail, que el grep corte al encontrar
+    # la coincidencia manda SIGPIPE a sudo -l (salida grande) y la función
+    # devuelve 141 aunque el comando sí esté permitido.
+    local listed line
+    listed="$(sudo -n -l 2>/dev/null)" || return 1
+    while IFS= read -r line; do
+        [[ "$line" == *NOPASSWD*"$want"* ]] && return 0
+    done <<<"$listed"
+    return 1
 }
 
 # Ejecuta con privilegios. Nunca repite el comando: si sudo ya está
@@ -602,7 +610,15 @@ sudo_nopasswd_can() {
     bin="$(command -v "$1" 2>/dev/null)" || return 1
     want="$bin${2:+ ${*:2}}"
     [[ "$want" == *[\\,:=\(\)\*\[]* ]] && want="$bin"
-    sudo -n -l 2>/dev/null | grep -F 'NOPASSWD' | grep -qF -- "$want"
+    # Sin pipeline con grep -q: con pipefail, que el grep corte al encontrar
+    # la coincidencia manda SIGPIPE a sudo -l (salida grande) y la función
+    # devuelve 141 aunque el comando sí esté permitido.
+    local listed line
+    listed="$(sudo -n -l 2>/dev/null)" || return 1
+    while IFS= read -r line; do
+        [[ "$line" == *NOPASSWD*"$want"* ]] && return 0
+    done <<<"$listed"
+    return 1
 }
 
 # nft list necesita root: como usuario siempre "falla" aunque la tabla exista.
