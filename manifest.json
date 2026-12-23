@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "omarchy-iprotate",
   "name": "ipRotate",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "author": "ikermiranda98",
   "homepage": "https://github.com/ikermiranda98/omarchy-iprotate",
   "description": "Control Cloudflare WARP power and IP rotation, and exclude apps and plugins from WARP in hot",
