@@ -1223,6 +1223,11 @@ pub fn cleanup_installation(ctx: &mut Ctx) -> Res<()> {
         let _ = warp_cli(ctx, &["disconnect"]);
     }
 
+    // Before the root binary goes away: Chrome must stop using the proxy.
+    if !crate::sites::sites_cleanup(ctx)? {
+        rc = true;
+    }
+
     let units = [
         ctx.cfg.nft_unit.clone(),
         ctx.cfg.watchdog_unit.clone(),

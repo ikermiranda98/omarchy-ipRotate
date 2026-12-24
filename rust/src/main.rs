@@ -16,6 +16,7 @@ use iprotate::daemon;
 use iprotate::install;
 use iprotate::history::{apps_state_has, log_event, plugin_state_has, remove_marker};
 use iprotate::plugins;
+use iprotate::sites;
 use iprotate::policy::{self, remove_policy, ChromeWatchOp};
 use iprotate::status;
 use iprotate::sudoers::{self, sudo_run};
@@ -90,6 +91,13 @@ fn want_terminal_reexec(ctx: &Ctx) -> bool {
         | Mode::PluginOn
         | Mode::PluginOff
         | Mode::PluginToggle
+        | Mode::SiteAdd
+        | Mode::SiteRemove
+        | Mode::SitesPause
+        | Mode::SitesResume
+        | Mode::SiteList
+        | Mode::SiteProxy
+        | Mode::SitePolicyWrite
         | Mode::On
         | Mode::Off
         | Mode::Setup
@@ -142,6 +150,36 @@ fn reexec_in_terminal(args: &[String]) -> Res<()> {
         let _ = err;
     }
     Err(Error::Msg("no encontré un emulador de terminal".to_string()))
+}
+
+const RESCOPED_ENV: &str = "OMARCHY_IPROTATE_RESCOPED";
+
+/// Processes started from an excluded app (say, an excluded terminal) inherit
+/// `chromebypass.slice`, so their traffic skips WARP. Measuring the egress from
+/// there makes a healthy tunnel look broken and escalates a rotation up to
+/// re-registering the device. Re-run the same command outside the slice.
+/// Returns only when no move is needed; otherwise it replaces the process.
+fn leave_bypass_slice(cfg: &Config, args: &[String]) -> Res<()> {
+    if euid() == 0 || !bypass::cgroup_in_slice(&bypass::pid_cgroup("self"), &cfg.chrome_slice) {
+        return Ok(());
+    }
+    if env::var_os(RESCOPED_ENV).is_none() {
+        // A scope keeps the terminal, the pipes and the process id.
+        let err = Command::new("systemd-run")
+            .args(["--user", "--scope", "--quiet", "--collect", "--slice=app-graphical.slice", "--"])
+            .arg(sysfiles::current_exe_path())
+            .args(args)
+            .env(RESCOPED_ENV, "1")
+            .exec();
+        eprintln!("aviso: no pude usar systemd-run: {}", err);
+    }
+    // Reading status is harmless from here, only less accurate.
+    if matches!(cfg.mode, Mode::Rotate | Mode::On) {
+        return Err(Error::Msg(
+            "esta terminal está excluida de WARP y no puedo comprobar el túnel desde ella; usa el panel u otra terminal (no he cambiado nada)".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn acquire_lock(ctx: &mut Ctx) -> Res<()> {
@@ -354,6 +392,10 @@ fn run_cli(ctx: &mut Ctx) -> Res<i32> {
             } else {
                 sudoers::install_sudoers(ctx)?;
             }
+            if let Err(Error::Msg(_)) = sites::sites_reapply(ctx) {
+                ctx.cfg
+                    .say("aviso: no pude reactivar los sitios con IP rotativa de Chrome");
+            }
             ctx.cfg
                 .say("listo: archivos del sistema preparados; el panel ya puede rotar y excluir apps");
             Ok(0)
@@ -483,6 +525,38 @@ fn run_cli(ctx: &mut Ctx) -> Res<i32> {
                 ctx.cfg
                     .say(&format!("listo: plugin {} incluido en WARP (sin rotar)", plugin_id));
             }
+            Ok(0)
+        }
+        Mode::SiteAdd | Mode::SiteRemove => {
+            sudoers::check_rule(ctx)?;
+            sudoers::sudo_prime(ctx)?;
+            let site = ctx.cfg.site.clone().unwrap_or_default();
+            if ctx.cfg.mode == Mode::SiteAdd {
+                let added = sites::sites_add(ctx, &site)?;
+                ctx.cfg.say(&if sites::sites_paused(ctx) {
+                    format!("listo: {} guardado; la lista está en pausa", added.join(", "))
+                } else {
+                    format!("listo: {} usa WARP dentro de Chrome", added.join(", "))
+                });
+            } else {
+                sites::sites_remove(ctx, &site)?;
+                ctx.cfg
+                    .say(&format!("listo: {} vuelve a la conexión normal", site));
+            }
+            sudoers::finish_rule(ctx)?;
+            Ok(0)
+        }
+        Mode::SitesPause | Mode::SitesResume => {
+            sudoers::check_rule(ctx)?;
+            sudoers::sudo_prime(ctx)?;
+            let pause = ctx.cfg.mode == Mode::SitesPause;
+            sites::sites_set_paused(ctx, pause)?;
+            ctx.cfg.say(if pause {
+                "listo: lista de sitios en pausa (sigue guardada)"
+            } else {
+                "listo: lista de sitios activa"
+            });
+            sudoers::finish_rule(ctx)?;
             Ok(0)
         }
         Mode::On => {
@@ -714,6 +788,12 @@ fn main() {
         std::process::exit(0);
     }
 
+    if matches!(mode, Mode::Rotate | Mode::On | Mode::Status | Mode::Daemon) {
+        if let Err(e) = leave_bypass_slice(&cfg, &effective_args) {
+            std::process::exit(result_to_exit(Err(e)));
+        }
+    }
+
     if mode == Mode::Daemon {
         let ctx = Ctx::new(cfg);
         let code = daemon::run_daemon(ctx);
@@ -726,6 +806,20 @@ fn main() {
         let res = run_launch(&cfg);
         let code = result_to_exit(res);
         std::process::exit(code);
+    }
+    if matches!(mode, Mode::SiteList | Mode::SiteProxy | Mode::SitePolicyWrite) {
+        let ctx = Ctx::new(cfg);
+        let res = match mode {
+            Mode::SiteProxy => sites::run_site_proxy(&ctx),
+            Mode::SitePolicyWrite => sites::run_policy_writer(&ctx),
+            _ => {
+                for site in sites::sites_list(&ctx) {
+                    println!("{}", site);
+                }
+                Ok(())
+            }
+        };
+        std::process::exit(result_to_exit(res.map(|_| 0)));
     }
     if matches!(mode, Mode::V6Watchdog | Mode::ChromeWatchSync | Mode::ChromeWatchCleanup | Mode::ChromeWatchWatch) {
         let ctx = Ctx::new(cfg);

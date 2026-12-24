@@ -8,6 +8,8 @@ pub mod history;
 pub mod install;
 pub mod plugins;
 pub mod policy;
+pub mod site_icons;
+pub mod sites;
 pub mod status;
 pub mod sudoers;
 pub mod sysfiles;

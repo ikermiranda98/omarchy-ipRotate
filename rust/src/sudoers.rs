@@ -193,6 +193,8 @@ pub fn sudoers_cmds(ctx: &Ctx) -> Vec<String> {
         format!("/usr/bin/nft list table inet {}", ctx.cfg.chrome_nft_table),
         format!("/usr/bin/nft delete table inet {}", ctx.cfg.chrome_nft_table),
         format!("/usr/bin/rm -f {}", ctx.cfg.down_flag.display()),
+        // Root-owned binary; validates the domains it reads from stdin.
+        format!("{} --write-site-policy", ctx.cfg.watchdog_bin.display()),
         format!(
             "/usr/bin/ip link set dev {} mtu {}",
             ctx.cfg.warp_if, ctx.cfg.warp_mtu
@@ -505,6 +507,9 @@ pub fn sudo_prime(ctx: &mut Ctx) -> Res<()> {
         | Mode::PluginOn
         | Mode::PluginOff
         | Mode::PluginToggle => !chrome_system_ok(ctx),
+        Mode::SiteAdd | Mode::SiteRemove | Mode::SitesResume => {
+            !crate::sysfiles::same_binary_file(&ctx.cfg.watchdog_bin)
+        }
         Mode::On => !crate::policy::policy_files_ok(ctx),
         Mode::Rotate => {
             if ctx.chrome_toggle_only {

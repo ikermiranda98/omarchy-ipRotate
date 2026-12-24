@@ -787,6 +787,10 @@ pub fn pid_cgroup(pid: &str) -> String {
     String::new()
 }
 
+pub fn cgroup_in_slice(cgroup: &str, slice: &str) -> bool {
+    cgroup.split('/').any(|part| part == slice)
+}
+
 fn proc_exe(pid: &str) -> String {
     match fs::read_link(format!("/proc/{}/exe", pid)) {
         Ok(p) => p.to_string_lossy().to_string(),
@@ -1792,3 +1796,18 @@ pub fn valid_ip6_value(value: &str) -> bool {
     crate::util::valid_ip6(value)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::cgroup_in_slice;
+
+    #[test]
+    fn detects_the_bypass_slice() {
+        let slice = "chromebypass.slice";
+        assert!(cgroup_in_slice("/user.slice/user@1000.service/chromebypass.slice/a.scope", slice));
+        assert!(cgroup_in_slice("/user.slice/user@1000.service/chromebypass.slice", slice));
+        assert!(!cgroup_in_slice("/user.slice/user@1000.service/app-graphical.slice/a.scope", slice));
+        assert!(!cgroup_in_slice("/x/notchromebypass.slice/a.scope", slice));
+        assert!(!cgroup_in_slice("", slice));
+    }
+}

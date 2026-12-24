@@ -10,7 +10,14 @@ Built with **Rust** (backend), **QML** (Omarchy bar widget) and **Shell**
 
 ## Releases
 
-- **v1.1.1 (current) — Rust optimization.** In-process daemon status/apps,
+- **v1.2.0 (current) — Status card and per-site Chrome routing.** New panel
+  with a compact status card, copyable egress address, round New IP control and
+  matching animated planet; searchable app and plugin exclusions. Chrome gains
+  a three-mode switch (all, only listed sites, none) with a site list; listed
+  domains use WARP through a loopback SOCKS5 proxy and managed PAC policy, with
+  per-site icons downloaded through WARP. Adds middle-click New IP, lost and
+  no-address states, and updated English/Spanish strings.
+- **v1.1.1 — Rust optimization.** In-process daemon status/apps,
   grouped `systemctl` queries and native Rust install/uninstall/purge. Locally
   measured vs Bash/Python: daemon startup 725.86 → 88.51 ms (8.2×), fast refresh
   1004.91 → 84.82 ms (11.85×), CLI status 1066.90 → 114.72 ms (9.3×) and
@@ -26,8 +33,8 @@ Built with **Rust** (backend), **QML** (Omarchy bar widget) and **Shell**
   guarded re-registration fallback.
 - Blocks IPv4 on the WARP tunnel so egress uses IPv6, with a watchdog that lifts
   the block if IPv6 fails.
-- Turns WARP on and off and shows egress address, IPv4-block state, last
-  rotation and history.
+- Turns WARP on and off and shows the current egress address and last rotation
+  in the status card.
 - Excludes apps, Omarchy plugins and Chrome in hot through `chromebypass.slice`,
   moving running processes without closing them.
 
@@ -47,13 +54,29 @@ the same command.
 
 ## Use
 
-Click the planet in the Omarchy bar:
+The planet in the Omarchy bar is green with WARP connected, grey when it is off
+and red only when something failed. A satellite runs along its ring while the IP
+changes. A middle click asks for a new IP; any other click opens the panel:
 
-- **New IP** rotates the WARP egress IP while WARP stays on.
-- **Power** turns WARP on or off and applies or removes the IPv4 block.
-- **Network** shows the current egress address, IPv4-block state, last rotation
-  and rotation history.
-- **App exclusions** toggles apps and plugins in hot; Chrome has its own bypass.
+- The **status card** shows whether WARP is on, the current address (click to
+  copy it) and when it last changed. Its switch turns WARP on or off and applies
+  or removes the IPv4 block.
+- The **round arrow** next to the address asks for a new IP while WARP stays on.
+- **Find an app to exclude** keeps apps and plugins out of WARP in hot.
+- **Google Chrome**, once excluded, has a switch with three positions: all of
+  Chrome rotates (not excluded), only your sites rotate, or nothing in Chrome
+  rotates. In the middle one the row folds open to paste links: those domains
+  and their subdomains use WARP and the rest of the same Chrome profile uses the
+  normal connection. The list is kept in the other two. Each site's icon is
+  downloaded from the site itself, through WARP.
+
+Listed sites go through a loopback SOCKS5 proxy (`omarchy-iprotate-sites.service`,
+a user service) that only accepts listed domains and only leaves through WARP, so
+while Chrome is excluded they fail to load instead of using the normal address
+when WARP is off. Chrome is
+pointed at it by the managed policy
+`/etc/opt/chrome/policies/managed/omarchy-iprotate-sites.json`. WebRTC traffic
+does not go through the proxy, and IPv4-only sites need the IPv4 block lifted.
 
 Exclusion changes take effect immediately without rotating. Running processes
 are moved into or out of `chromebypass.slice` instead of being closed.

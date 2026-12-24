@@ -100,6 +100,8 @@ struct Runner {
     ctx: Ctx,
     prev_status: Map<String, Value>,
     last_error: String,
+    last_sites: String,
+    icons: crate::site_icons::IconFetcher,
     foreground: bool,
 }
 
@@ -109,6 +111,8 @@ impl Runner {
             ctx,
             prev_status: Map::new(),
             last_error: String::new(),
+            last_sites: String::new(),
+            icons: Default::default(),
             foreground: false,
         }
     }
@@ -412,13 +416,131 @@ impl Runner {
         emit_event("apps", &[("items", items_str)]);
     }
 
+    /// Emits the Chrome site list when it (or its health) changed.
+    fn emit_sites(&mut self) {
+        let data = crate::sites::sites_json(&self.ctx).to_string();
+        if data != self.last_sites {
+            emit_event("sites", &[("data", data.clone())]);
+            self.last_sites = data;
+        }
+        self.icons.update(&self.ctx, &crate::sites::sites_list(&self.ctx));
+    }
+
+    fn site_result(&self, action: &str, site: &str, error: &str) {
+        emit_event(
+            "site-result",
+            &[
+                ("action", jstr(action)),
+                ("site", jstr(site)),
+                ("error", jstr(error)),
+            ],
+        );
+    }
+
+    /// Runs a site command; empty when it worked, else a stable error code.
+    fn site_command(&self, args: &[String]) -> String {
+        match self.run(args, 60) {
+            Ok(r) if r.success => String::new(),
+            Ok(r) => {
+                // The CLI prints a stable code after "error: ".
+                let code = r
+                    .stderr
+                    .lines()
+                    .rev()
+                    .find_map(|l| l.strip_prefix("error: "))
+                    .unwrap_or("");
+                if code.starts_with("site") {
+                    clean_text(code, MAX_TEXT)
+                } else {
+                    "site-failed".to_string()
+                }
+            }
+            Err(_) => "site-failed".to_string(),
+        }
+    }
+
+    /// Chrome's three positions: "off" (all of it uses WARP), "sites" (only
+    /// the listed sites do) and "full" (none of it does; the list is kept).
+    /// The rule is absent only in "full", so a listed site never uses the
+    /// normal address while moving between the other two.
+    fn set_chrome(&mut self, app_id: &str, mode: &str) {
+        emit_event(
+            "busy",
+            &[("active", "true".to_string()), ("action", jstr("chrome"))],
+        );
+        let pause = mode == "full";
+        let exclude = mode != "off";
+        let state = crate::sites::sites_json(&self.ctx);
+        let healthy = !matches!(value_as_str(state.get("state")), "rule-missing" | "proxy-down");
+        let rule_ready = healthy && crate::sites::sites_paused(&self.ctx) == pause;
+        let flag = if pause { "--pause-sites" } else { "--resume-sites" }.to_string();
+        let mut error = String::new();
+        if exclude && !rule_ready {
+            error = self.site_command(&[flag.clone()]);
+        }
+        if error.is_empty() {
+            let app = if exclude { "--exclude-app" } else { "--include-app" };
+            let current = self.fetch_apps().and_then(|items| {
+                items
+                    .iter()
+                    .find(|a| value_as_str(a.get("id")) == app_id)
+                    .map(|a| truthy(a.get("excluded")))
+            });
+            if current != Some(exclude) {
+                let args = [app.to_string(), app_id.to_string()];
+                if !matches!(self.run(&args, ACTION_TIMEOUT), Ok(r) if r.success) {
+                    error = "site-failed".to_string();
+                }
+            }
+        }
+        if !exclude && error.is_empty() && !rule_ready {
+            // Chrome is already where the user asked. The rule changes nothing
+            // here, and "sites" checks it again before excluding Chrome.
+            let _ = self.site_command(&[flag]);
+        }
+        self.emit_sites();
+        if let Some(items) = self.fetch_apps() {
+            self.emit_apps(items);
+        }
+        if let Some(data) = self.fetch_status(true) {
+            self.emit_status(true, data);
+        }
+        self.site_result("mode", mode, &error);
+        emit_event("busy", &[("active", "false".to_string())]);
+    }
+
+    fn change_site(&mut self, action: &str, raw: &str) {
+        let domains = match crate::sites::parse_domains(raw) {
+            Ok(d) if !d.is_empty() => d,
+            _ => return self.site_result(action, &clean_text(raw, MAX_TEXT), "site-invalid"),
+        };
+        let shown = domains.join(", ");
+        if action == "add" {
+            let current = crate::sites::sites_list(&self.ctx);
+            if domains.iter().all(|d| current.contains(d)) {
+                return self.site_result(action, &shown, "site-duplicate");
+            }
+        }
+        emit_event(
+            "busy",
+            &[("active", "true".to_string()), ("action", jstr("site"))],
+        );
+        let flag = if action == "add" { "--add-site" } else { "--remove-site" };
+        let error = self.site_command(&[flag.to_string(), domains.join(" ")]);
+        self.emit_sites();
+        self.site_result(action, &shown, &error);
+        emit_event("busy", &[("active", "false".to_string())]);
+    }
+
     fn do_fast(&mut self) {
+        self.emit_sites();
         if let Some(data) = self.fetch_status(true) {
             self.emit_status(true, data);
         }
     }
 
     fn do_full(&mut self) {
+        self.emit_sites();
         let status = self.fetch_status(false);
         let apps = self.fetch_apps();
         if let Some(data) = status {
@@ -491,6 +613,23 @@ impl Runner {
                     self.run_action("on", &["--on".to_string()], 120, true);
                 } else {
                     self.run_action("off", &["--off".to_string()], 120, true);
+                }
+            }
+            "add-site" => {
+                let raw = value_as_str(message.get("site")).to_string();
+                self.change_site("add", &raw);
+            }
+            "remove-site" => {
+                let raw = value_as_str(message.get("site")).to_string();
+                self.change_site("remove", &raw);
+            }
+            "set-chrome" => {
+                let app_id = value_as_str(message.get("app")).to_string();
+                let mode = value_as_str(message.get("mode")).to_string();
+                if !valid_app_id(&app_id) || !matches!(mode.as_str(), "off" | "sites" | "full") {
+                    self.set_error("invalid-app");
+                } else {
+                    self.set_chrome(&app_id, &mode);
                 }
             }
             "set-app" => {
@@ -665,6 +804,7 @@ pub fn run_daemon(ctx: Ctx) -> i32 {
     if let Some(items) = runner.fetch_apps() {
         runner.emit_apps(items);
     }
+    runner.emit_sites();
 
     let mut last_rotating = runner.rotating_active();
     emit_event(

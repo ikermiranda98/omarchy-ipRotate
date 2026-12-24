@@ -2,7 +2,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const VERSION: &str = "1.1.1";
+pub const VERSION: &str = "1.2.0";
 pub const PLUGIN_ID: &str = "omarchy-iprotate";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,13 @@ pub enum Mode {
     PluginOn,
     PluginOff,
     PluginToggle,
+    SiteAdd,
+    SiteRemove,
+    SitesPause,
+    SitesResume,
+    SiteList,
+    SiteProxy,
+    SitePolicyWrite,
     InstallSudoers,
     RemoveSudoers,
     Daemon,
@@ -49,6 +56,7 @@ pub struct Config {
     pub quiet: bool,
     pub app_id: Option<String>,
     pub plugin_id: Option<String>,
+    pub site: Option<String>,
     pub args: Vec<String>,
     pub script: Option<String>,
     pub launch_args: Vec<String>,
@@ -113,6 +121,11 @@ pub struct Config {
     pub apps_wrapper: PathBuf,
     pub apps_browser_wrapper: PathBuf,
     pub plugin_state_file: PathBuf,
+    pub sites_state_file: PathBuf,
+    pub sites_paused_file: PathBuf,
+    pub site_policy_file: PathBuf,
+    pub site_proxy_unit: String,
+    pub site_proxy_port: u16,
     pub plugin_dirs: Vec<PathBuf>,
     pub plugin_unit_dir: PathBuf,
     pub data_dirs: Vec<PathBuf>,
@@ -208,6 +221,10 @@ Uso:
   omarchy-iprotate --exclude-plugin <id>
   omarchy-iprotate --include-plugin <id>
   omarchy-iprotate --toggle-plugin <id>
+  omarchy-iprotate --add-site <url o dominio>     ese sitio usa WARP dentro de Chrome
+  omarchy-iprotate --remove-site <url o dominio>  ese sitio vuelve a la conexión normal
+  omarchy-iprotate --list-sites
+  omarchy-iprotate --pause-sites | --resume-sites  deja de aplicar esa lista, o la recupera, sin borrarla
   omarchy-iprotate --exclude-chrome | --chrome-out
   omarchy-iprotate --include-chrome | --chrome-in
   omarchy-iprotate --quiet
@@ -265,6 +282,7 @@ impl Config {
         let mut quiet = false;
         let mut app_id: Option<String> = None;
         let mut plugin_id: Option<String> = None;
+        let mut site: Option<String> = None;
         let mut script: Option<String> = None;
         let mut launch_args: Vec<String> = Vec::new();
         let mut browser_prefix: Option<String> = None;
@@ -376,6 +394,23 @@ impl Config {
                     i += 1;
                     plugin_id = Some(args[i].clone());
                 }
+                "--add-site" | "--remove-site" => {
+                    mode = if a == "--add-site" {
+                        Mode::SiteAdd
+                    } else {
+                        Mode::SiteRemove
+                    };
+                    if i + 1 >= args.len() {
+                        return Err(format!("falta el sitio para {}", a));
+                    }
+                    i += 1;
+                    site = Some(args[i].clone());
+                }
+                "--list-sites" => mode = Mode::SiteList,
+                "--pause-sites" => mode = Mode::SitesPause,
+                "--resume-sites" => mode = Mode::SitesResume,
+                "--site-proxy" => mode = Mode::SiteProxy,
+                "--write-site-policy" => mode = Mode::SitePolicyWrite,
                 "--v4" => force_v6_override = Some(false),
                 "--install-sudoers" => mode = Mode::InstallSudoers,
                 "--remove-sudoers" => mode = Mode::RemoveSudoers,
@@ -432,6 +467,9 @@ impl Config {
                 | Mode::Purge
                 | Mode::Daemon
                 | Mode::V6Watchdog
+                | Mode::SiteList
+                | Mode::SiteProxy
+                | Mode::SitePolicyWrite
                 | Mode::ChromeWatchSync
                 | Mode::ChromeWatchCleanup
                 | Mode::ChromeWatchWatch
@@ -580,6 +618,7 @@ impl Config {
             quiet,
             app_id,
             plugin_id,
+            site,
             args: args.to_vec(),
             script,
             launch_args,
@@ -666,6 +705,15 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data_home.join("omarchy-iprotate/warp-bypass-browser")),
             plugin_state_file: state_dir.join("excluded-plugins"),
+            sites_state_file: state_dir.join("chrome-sites"),
+            sites_paused_file: state_dir.join("chrome-sites-paused"),
+            site_policy_file: env_nonempty("WARP_SITE_POLICY_FILE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(crate::sites::SITE_POLICY_FILE)),
+            site_proxy_unit: "omarchy-iprotate-sites.service".to_string(),
+            site_proxy_port: env_nonempty("WARP_SITE_PROXY_PORT")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(crate::sites::SITE_PROXY_PORT),
             plugin_dirs,
             plugin_unit_dir: config_home.join("systemd/user"),
             data_dirs: distro_data_dirs
