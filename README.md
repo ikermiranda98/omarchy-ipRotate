@@ -10,7 +10,13 @@ Built with **Rust** (backend), **QML** (Omarchy bar widget) and **Shell**
 
 ## Releases
 
-- **v1.2.0 (current) — Status card and per-site Chrome routing.** New panel
+- **v1.2.1 (current) — WebRTC leak fix and smoother rotation.** Stops listed
+  Chrome sites from opening direct WebRTC connections, waits for the new
+  address or WARP coming up during rotation instead of failing, keeps
+  connections opened with the new address from being closed at rotation end,
+  and removes the placeholder `tail` processes left behind by hot exclusion
+  switches. WebRTC calls inside listed sites may not work.
+- **v1.2.0 — Status card and per-site Chrome routing.** New panel
   with a compact status card, copyable egress address, round New IP control and
   matching animated planet; searchable app and plugin exclusions. Chrome gains
   a three-mode switch (all, only listed sites, none) with a site list; listed
@@ -75,8 +81,15 @@ a user service) that only accepts listed domains and only leaves through WARP, s
 while Chrome is excluded they fail to load instead of using the normal address
 when WARP is off. Chrome is
 pointed at it by the managed policy
-`/etc/opt/chrome/policies/managed/omarchy-iprotate-sites.json`. WebRTC traffic
-does not go through the proxy, and IPv4-only sites need the IPv4 block lifted.
+`/etc/opt/chrome/policies/managed/omarchy-iprotate-sites.json`. IPv4-only sites
+need the IPv4 block lifted.
+
+WebRTC ignores proxies and could show a listed site your normal address, so the
+same Chrome rule stops it from opening direct connections there. Calls inside a
+listed site may not work; the rest of Chrome is not affected.
+
+A page requested while the IP is changing waits up to 20 seconds for the new one
+instead of failing. It never falls back to the normal connection while WARP is on.
 
 Exclusion changes take effect immediately without rotating. Running processes
 are moved into or out of `chromebypass.slice` instead of being closed.

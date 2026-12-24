@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -202,28 +201,24 @@ pub fn rotation_result(ctx: &Ctx) -> Option<(bool, i64)> {
     Some((state == "ok", stamp))
 }
 
-pub fn rotating_active(ctx: &Ctx) -> bool {
-    let raw = match fs::read_to_string(&ctx.cfg.marker) {
-        Ok(t) => t,
-        Err(_) => return false,
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let first = trimmed.split_whitespace().next().unwrap_or("");
-    let stamp = match first.parse::<i64>() {
-        Ok(v) => v,
-        Err(_) => return true,
-    };
-    if stamp <= 0 {
-        return true;
-    }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+/// Seconds since the running rotation started, if there is one. A marker
+/// without a readable date counts as just started.
+pub fn rotating_for(ctx: &Ctx) -> Option<i64> {
+    let raw = fs::read_to_string(&ctx.cfg.marker).ok()?;
+    let stamp = raw
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
-    (now - stamp) < 900
+    if stamp <= 0 {
+        return Some(0);
+    }
+    let age = now_epoch() - stamp;
+    (age < 900).then_some(age)
+}
+
+pub fn rotating_active(ctx: &Ctx) -> bool {
+    rotating_for(ctx).is_some()
 }
 
 pub fn write_marker(ctx: &mut Ctx) {

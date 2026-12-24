@@ -1158,6 +1158,37 @@ fn write_pid_to_cgroup(path: &str, pid: &str) {
     }
 }
 
+/// Ends the placeholder processes that created our scopes for `root`. A scope
+/// needs one only until the app is inside; from then on it lives as long as
+/// the app does, and leaving them would add one per switch.
+fn drop_scope_watchers(uid: u32, root: &str) {
+    let wanted = ["/usr/bin/tail".to_string(), format!("--pid={}", root)];
+    for pid in proc_pids() {
+        let args = fs::read(format!("/proc/{}/cmdline", pid)).unwrap_or_default();
+        let args: Vec<String> = args
+            .split(|b| *b == 0)
+            .take(2)
+            .map(|a| String::from_utf8_lossy(a).to_string())
+            .collect();
+        if args != wanted || !proc_owner_is_uid(&pid, uid) {
+            continue;
+        }
+        // Ours sit in a scope named after the same process. Any other `tail`
+        // is somebody else's, even inside an app that was moved.
+        let cg = pid_cgroup(&pid);
+        let scope = cg.rsplit('/').next().unwrap_or("");
+        let ours = scope.starts_with("warp-bypass-mig-") || scope.starts_with("warp-restore-");
+        if !ours || !scope.contains(&format!("-{}-", root)) {
+            continue;
+        }
+        if let Ok(p) = pid.parse::<i32>() {
+            unsafe {
+                libc::kill(p, libc::SIGTERM);
+            }
+        }
+    }
+}
+
 pub fn migrate_app_pids_with(
     ctx: &mut Ctx,
     id: &str,
@@ -1379,6 +1410,7 @@ pub fn migrate_app_pids_with(
             !cg.is_empty() && !cg.contains(&slice_needle)
         };
         if moved_root {
+            drop_scope_watchers(uid, &root);
             if direction == "in" {
                 ctx.app_migrated = true;
             } else {

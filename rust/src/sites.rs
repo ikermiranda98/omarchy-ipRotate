@@ -5,7 +5,10 @@
 //! small SOCKS5 proxy on loopback. The proxy runs as a user service outside
 //! `chromebypass.slice` and binds every connection to the WARP interface, so
 //! a listed site fails to load rather than leaking the real address when WARP
-//! is off.
+//! is off. While an address is being changed, new requests wait for it.
+//!
+//! WebRTC does not follow the proxy, so the same rule keeps it from opening
+//! direct connections in the listed sites.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -16,7 +19,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -30,7 +33,14 @@ use crate::util::{
 pub const MAX_SITES: usize = 200;
 const MAX_POLICY_INPUT: u64 = 64 * 1024;
 const MAX_CONNECTIONS: usize = 512;
-const CONNECT_TIMEOUT_MS: i32 = 8000;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a request waits for a rotation, or for WARP to come up. Together
+/// with the connection itself it stays under the 30 s Chrome gives a proxy.
+const HOLD: Duration = Duration::from_secs(20);
+const HOLD_AND_CONNECT: Duration = Duration::from_secs(28);
+/// A marker older than this is a very long or interrupted rotation: requests
+/// are tried at once instead of being held by it.
+const HOLD_MARKER_SECS: i64 = 60;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ------------------------------------------------------------------ domains
@@ -269,7 +279,11 @@ pub fn pac_url(sites: &[String], port: u16) -> String {
 
 fn policy_content(sites: &[String], port: u16) -> String {
     let value = json!({
-        "ProxySettings": { "ProxyMode": "pac_script", "ProxyPacUrl": pac_url(sites, port) }
+        "ProxySettings": { "ProxyMode": "pac_script", "ProxyPacUrl": pac_url(sites, port) },
+        "WebRtcIPHandlingUrl": sites
+            .iter()
+            .map(|s| json!({ "url": format!("[*.]{}", s), "handling": "disable_non_proxied_udp" }))
+            .collect::<Vec<_>>()
     });
     format!("{}\n", value)
 }
@@ -564,7 +578,10 @@ pub fn sites_json(ctx: &Ctx) -> Value {
 
 // -------------------------------------------------------------------- proxy
 
-type Registry = Arc<Mutex<Vec<(u64, TcpStream, TcpStream)>>>;
+/// Identity of the current egress, see `egress_epoch`.
+type Epoch = (String, String);
+/// Open connections: id, egress they were opened through, and both ends.
+type Registry = Arc<Mutex<Vec<(u64, Epoch, TcpStream, TcpStream)>>>;
 
 fn warp_iface(configured: &str) -> String {
     if !configured.is_empty() {
@@ -582,7 +599,7 @@ fn warp_iface(configured: &str) -> String {
 }
 
 /// Connects through `iface` only. There is deliberately no unbound fallback.
-fn connect_bound(addr: &SocketAddr, iface: &str) -> std::io::Result<TcpStream> {
+fn connect_bound(addr: &SocketAddr, iface: &str, timeout: Duration) -> std::io::Result<TcpStream> {
     let last = std::io::Error::last_os_error;
     let family = if addr.is_ipv6() { libc::AF_INET6 } else { libc::AF_INET };
     let fd = unsafe {
@@ -643,7 +660,7 @@ fn connect_bound(addr: &SocketAddr, iface: &str) -> std::io::Result<TcpStream> {
             return Err(err);
         }
         let mut pfd = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-        match unsafe { libc::poll(&mut pfd, 1, CONNECT_TIMEOUT_MS) } {
+        match unsafe { libc::poll(&mut pfd, 1, timeout.as_millis() as libc::c_int) } {
             0 => return Err(std::io::ErrorKind::TimedOut.into()),
             n if n < 0 => return Err(last()),
             _ => {}
@@ -710,41 +727,72 @@ fn socks_target(client: &mut TcpStream, sites_file: &Path) -> std::io::Result<Op
     Ok(Some((host, u16::from_be_bytes(port))))
 }
 
+/// Opens the connection for a listed site. If the address is being changed or
+/// WARP is still coming up, it waits for that instead of failing at once.
+fn open_remote(ctx: &Ctx, host: &str, port: u16) -> Option<(TcpStream, Epoch)> {
+    use std::net::ToSocketAddrs;
+    let start = Instant::now();
+    let rotating = || crate::history::rotating_for(ctx).is_some_and(|s| s < HOLD_MARKER_SECS);
+    loop {
+        while rotating() && start.elapsed() < HOLD {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        // Read before connecting: if the egress changes meanwhile, the
+        // connection counts as old and is closed.
+        let epoch = egress_epoch(&ctx.cfg);
+        let iface = warp_iface(&ctx.cfg.warp_if);
+        let iface_up = || Path::new("/sys/class/net").join(&iface).exists();
+        let direct = direct_allowed(
+            chrome_included(&ctx.cfg),
+            iface_up(),
+            crate::history::rotating_active(ctx),
+            warp_service_off,
+        );
+        let mut addrs: Vec<SocketAddr> = (host, port)
+            .to_socket_addrs()
+            .map(|it| it.collect())
+            .unwrap_or_default();
+        // The tunnel normally rejects IPv4, so IPv6 goes first there; a normal
+        // connection is likelier to have working IPv4.
+        addrs.sort_by_key(|a| a.is_ipv6() == direct);
+        for a in addrs.iter().take(4) {
+            let left = HOLD_AND_CONNECT.saturating_sub(start.elapsed()).min(CONNECT_TIMEOUT);
+            if left.is_zero() {
+                return None;
+            }
+            let conn = if direct {
+                TcpStream::connect_timeout(a, left)
+            } else {
+                connect_bound(a, &iface, left)
+            };
+            if let Ok(c) = conn {
+                return Some((c, epoch));
+            }
+        }
+        // Trying again only makes sense if the tunnel is changing: a site that
+        // is down, or WARP switched off, fails right away.
+        let changing =
+            rotating() || egress_epoch(&ctx.cfg) != epoch || (!iface_up() && !warp_service_off());
+        if direct || !changing || start.elapsed() >= HOLD {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
 fn serve(
     mut client: TcpStream,
     id: u64,
     ctx: &Ctx,
     registry: &Registry,
 ) -> std::io::Result<()> {
-    use std::net::ToSocketAddrs;
     client.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     client.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let (host, port) = match socks_target(&mut client, &ctx.cfg.sites_state_file)? {
         Some(t) => t,
         None => return Ok(()),
     };
-    let mut addrs: Vec<SocketAddr> = (host.as_str(), port)
-        .to_socket_addrs()
-        .map(|it| it.collect())
-        .unwrap_or_default();
-    let iface = warp_iface(&ctx.cfg.warp_if);
-    let direct = direct_allowed(
-        chrome_included(&ctx.cfg),
-        Path::new("/sys/class/net").join(&iface).exists(),
-        crate::history::rotating_active(ctx),
-        warp_service_off,
-    );
-    // The tunnel normally rejects IPv4, so IPv6 goes first there; a normal
-    // connection is likelier to have working IPv4.
-    addrs.sort_by_key(|a| a.is_ipv6() == direct);
-    let remote = addrs.iter().take(4).find_map(|a| {
-        if direct {
-            TcpStream::connect_timeout(a, Duration::from_millis(CONNECT_TIMEOUT_MS as u64)).ok()
-        } else {
-            connect_bound(a, &iface).ok()
-        }
-    });
-    let remote = match remote {
+    let (remote, epoch) = match open_remote(ctx, &host, port) {
         Some(r) => r,
         None => return socks_reply(&mut client, 4),
     };
@@ -754,7 +802,7 @@ fn serve(
     let _ = client.set_nodelay(true);
 
     if let Ok(mut reg) = registry.lock() {
-        reg.push((id, client.try_clone()?, remote.try_clone()?));
+        reg.push((id, epoch, client.try_clone()?, remote.try_clone()?));
     }
     let (mut c_read, mut r_write) = (client.try_clone()?, remote.try_clone()?);
     let up = std::thread::Builder::new()
@@ -778,7 +826,7 @@ fn serve(
 
 /// Identifies the current egress: it changes when a rotation finishes or the
 /// tunnel interface is recreated.
-fn egress_epoch(cfg: &Config) -> (String, String) {
+fn egress_epoch(cfg: &Config) -> Epoch {
     let index = fs::read_to_string(format!(
         "/sys/class/net/{}/ifindex",
         warp_iface(&cfg.warp_if)
@@ -825,16 +873,11 @@ pub fn run_site_proxy(ctx: &Ctx) -> Res<()> {
         let registry = registry.clone();
         let shared = shared.clone();
         std::thread::spawn(move || {
-            let mut seen = egress_epoch(&shared.cfg);
             loop {
                 std::thread::sleep(Duration::from_millis(300));
                 let now = egress_epoch(&shared.cfg);
-                if now == seen {
-                    continue;
-                }
-                seen = now;
                 if let Ok(reg) = registry.lock() {
-                    for (_, a, b) in reg.iter() {
+                    for (_, _, a, b) in reg.iter().filter(|(_, epoch, ..)| *epoch != now) {
                         let _ = a.shutdown(Shutdown::Both);
                         let _ = b.shutdown(Shutdown::Both);
                     }
@@ -869,7 +912,7 @@ pub fn run_site_proxy(ctx: &Ctx) -> Res<()> {
             .spawn(move || {
                 let _ = serve(client, id, &shared, &registry);
                 if let Ok(mut reg) = registry.lock() {
-                    reg.retain(|(i, _, _)| *i != id);
+                    reg.retain(|(i, ..)| *i != id);
                 }
                 active_t.fetch_sub(1, Ordering::Relaxed);
             });
@@ -950,7 +993,18 @@ mod tests {
     fn never_connects_without_the_warp_interface() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        assert!(connect_bound(&addr, "nowarp0").is_err());
+        assert!(connect_bound(&addr, "nowarp0", CONNECT_TIMEOUT).is_err());
+    }
+
+    #[test]
+    fn rule_covers_webrtc_only_in_the_listed_sites() {
+        let v: Value = serde_json::from_str(&policy_content(&["venice.ai".to_string()], 1)).unwrap();
+        assert_eq!(
+            v["WebRtcIPHandlingUrl"],
+            json!([{ "url": "[*.]venice.ai", "handling": "disable_non_proxied_udp" }])
+        );
+        assert!(v.get("WebRtcIPHandling").is_none());
+        assert_eq!(v["ProxySettings"]["ProxyMode"], "pac_script");
     }
 
     #[test]
