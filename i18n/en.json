@@ -42,9 +42,7 @@
   "mode.sites": "Only your sites rotate",
   "mode.full": "Nothing in Chrome rotates",
   "sites.hint": "Only added sites will rotate.",
-  "bar.changed": "IP changed %1",
   "bar.failed": "The IP could not be changed",
-  "bar.lost": "WARP is on but has no connection",
   "status.lost": "No connection",
   "status.noaddress": "No WARP address"
 }

@@ -42,9 +42,7 @@
   "mode.sites": "Solo rotan tus sitios",
   "mode.full": "Nada de Chrome rota",
   "sites.hint": "Solo rotarán los sitios añadidos.",
-  "bar.changed": "IP cambiada %1",
   "bar.failed": "No se pudo cambiar la IP",
-  "bar.lost": "WARP encendido, pero sin conexión",
   "status.lost": "Sin conexión",
   "status.noaddress": "Sin IP de WARP"
 }

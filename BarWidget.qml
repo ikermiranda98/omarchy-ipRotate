@@ -50,21 +50,6 @@ BarWidget {
   readonly property color greenTint: controls.positive
   readonly property color redTint: Util.mix(barForeground, urgentColor, 0.7)
 
-  readonly property string tooltip: {
-    if (look === "working")
-      return controls.t(rotating ? "status.rotating" : "status.connecting")
-    if (look === "failed")
-      return controls.t("bar.failed")
-    if (look === "lost")
-      return controls.t("bar.lost")
-    if (look === "waiting")
-      return controls.t(statusLoaded ? "status.connecting" : "status.loading")
-    if (look === "off")
-      return controls.t("status.off")
-    var age = controls.lastRotationText
-    return controls.t("status.on") + (age !== "" ? " · " + controls.t("bar.changed").replace("%1", age) : "")
-  }
-
   function close() {
     popupOpen = false
   }
@@ -172,7 +157,6 @@ BarWidget {
     text: "󰇧"
     foreground: "transparent"
     useActiveColor: false
-    tooltipText: root.tooltip
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.MiddleButton)
         root.quickRotate()

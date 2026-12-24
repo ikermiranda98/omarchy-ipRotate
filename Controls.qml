@@ -64,8 +64,6 @@ Item {
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  function t(key) { return strings.t(key) }
-
   function focusSearch() {
     root.now = Date.now()
     root.searchFocusItem.forceActiveFocus()
