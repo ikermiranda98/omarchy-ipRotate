@@ -23,7 +23,8 @@ Built with **Rust** (backend), **QML** (Omarchy bar widget) and **Shell**
   app are excluded again and the newest one is kept when included. Process
   detection matches only the program run, not arguments; the sudo rule drops
   unused `ss -K` permissions and failing to turn WARP off is reported as an
-  error.
+  error. ipRotate now lives only in the bar: the entry older versions added to
+  the app launcher is no longer installed, and updating removes it.
 - **v1.2.1 — WebRTC leak fix and smoother rotation.** Stops listed
   Chrome sites from opening direct WebRTC connections, waits for the new
   address or WARP coming up during rotation instead of failing, keeps

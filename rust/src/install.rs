@@ -438,14 +438,23 @@ fn refresh_desktop(ctx: &Ctx) {
     }
 }
 
-fn remove_entry(ctx: &Ctx) {
-    let _ = fs::remove_file(ctx.cfg.data_home.join("applications").join(format!("{}.desktop", PLUGIN_ID)));
-    let _ = fs::remove_file(
-        ctx.cfg
-            .data_home
-            .join("icons/hicolor/scalable/apps")
+/// ipRotate lives only in the bar. Up to 1.2.2 it also had an entry in the app
+/// launcher, which this removes. Returns false if something could not go.
+pub fn remove_entry(ctx: &Ctx) -> bool {
+    let data = &ctx.cfg.data_home;
+    let files = [
+        data.join("applications").join(format!("{}.desktop", PLUGIN_ID)),
+        data.join("icons/hicolor/scalable/apps")
             .join(format!("{}.svg", PLUGIN_ID)),
-    );
+    ];
+    if !files.iter().any(|f| path_present(f)) {
+        return true;
+    }
+    for file in &files {
+        let _ = fs::remove_file(file);
+    }
+    refresh_desktop(ctx);
+    !files.iter().any(|f| path_present(f))
 }
 
 fn combined_output(r: &crate::util::RunResult) -> String {
@@ -638,25 +647,6 @@ fn write_fresh_preferences(ctx: &Ctx) -> Res<()> {
     Ok(())
 }
 
-fn install_launchers(ctx: &Ctx, target: &Path) -> Res<()> {
-    let apps = ctx.cfg.data_home.join("applications");
-    let icons = ctx.cfg.data_home.join("icons/hicolor/scalable/apps");
-    fs::create_dir_all(&apps)
-        .map_err(|e| Error::Msg(format!("could not create {}: {}", apps.display(), e)))?;
-    fs::create_dir_all(&icons)
-        .map_err(|e| Error::Msg(format!("could not create {}: {}", icons.display(), e)))?;
-    let desktop_src = target.join("packaging").join(format!("{}.desktop", PLUGIN_ID));
-    let desktop_dst = apps.join(format!("{}.desktop", PLUGIN_ID));
-    copy_file_atomic(&desktop_src, &desktop_dst, Some(0o644))
-        .map_err(|e| Error::Msg(format!("could not install launcher entry: {}", e)))?;
-    let icon_src = target.join("packaging").join(format!("{}.svg", PLUGIN_ID));
-    let icon_dst = icons.join(format!("{}.svg", PLUGIN_ID));
-    copy_file_atomic(&icon_src, &icon_dst, Some(0o644))
-        .map_err(|e| Error::Msg(format!("could not install launcher icon: {}", e)))?;
-    refresh_desktop(ctx);
-    Ok(())
-}
-
 fn system_prepared(ctx: &Ctx, target: &Path) -> bool {
     let sysbin = ctx.cfg.watchdog_bin.clone();
     let helper = target.join("helper/omarchy-iprotate");
@@ -768,13 +758,15 @@ fn run_install(ctx: &mut Ctx) -> Res<i32> {
         build_helper(ctx, &cargo, &target)?;
     }
 
-    install_launchers(ctx, &target)?;
+    if !remove_entry(ctx) {
+        say(ctx, "warning: the old launcher entry could not be removed");
+    }
 
     let version = manifest_version(&target);
     say(
         ctx,
         &format!(
-            "Installed ipRotate {}. Look for ipRotate in the app launcher, or run:",
+            "Installed ipRotate {}. Look for its icon in the bar, or run:",
             version
         ),
     );
@@ -1313,16 +1305,9 @@ fn run_uninstall(ctx: &mut Ctx, purge: bool) -> Res<i32> {
         failed = true;
     }
 
-    remove_entry(ctx);
+    let entry_gone = remove_entry(ctx);
     refresh_desktop(ctx);
-    if path_present(&ctx.cfg.data_home.join("applications").join(format!("{}.desktop", PLUGIN_ID)))
-        || path_present(
-            &ctx.cfg
-                .data_home
-                .join("icons/hicolor/scalable/apps")
-                .join(format!("{}.svg", PLUGIN_ID)),
-        )
-    {
+    if !entry_gone {
         say(ctx, "warning: launcher or icon could not be removed");
         failed = true;
     }
@@ -1373,5 +1358,36 @@ pub fn run_mode(ctx: &mut Ctx) -> Res<i32> {
         Mode::Uninstall => run_uninstall(ctx, false),
         Mode::Purge => run_uninstall(ctx, true),
         _ => Ok(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_only_its_own_launcher_entry() {
+        let base = env::temp_dir().join(format!("iprotate-entry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let mut cfg = crate::config::Config::from_args(&["--daemon".to_string()]).unwrap();
+        cfg.data_home = base.clone();
+        let ctx = Ctx::new(cfg);
+        let apps = base.join("applications");
+        let icons = base.join("icons/hicolor/scalable/apps");
+        for dir in [&apps, &icons] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let ours = [
+            apps.join("omarchy-iprotate.desktop"),
+            icons.join("omarchy-iprotate.svg"),
+        ];
+        let other = apps.join("other.desktop");
+        for file in ours.iter().chain([&other]) {
+            fs::write(file, "x").unwrap();
+        }
+        assert!(remove_entry(&ctx));
+        assert!(ours.iter().all(|f| !f.exists()) && other.exists());
+        assert!(remove_entry(&ctx));
+        fs::remove_dir_all(base).unwrap();
     }
 }

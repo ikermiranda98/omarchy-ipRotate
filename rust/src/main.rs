@@ -396,6 +396,9 @@ fn run_cli(ctx: &mut Ctx) -> Res<i32> {
                 ctx.cfg
                     .say("aviso: no pude reactivar los sitios con IP rotativa de Chrome");
             }
+            if !install::remove_entry(ctx) {
+                ctx.cfg.say("aviso: no pude quitar el lanzador antiguo de ipRotate");
+            }
             ctx.cfg
                 .say("listo: archivos del sistema preparados; el panel ya puede rotar y excluir apps");
             Ok(0)

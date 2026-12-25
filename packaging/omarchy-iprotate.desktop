@@ -1,3 +1,6 @@
+# Not installed any more: ipRotate lives only in the bar. The updater of 1.2.2
+# and older still copies this file and its icon, and fails without them; the
+# setup that follows removes both.
 [Desktop Entry]
 Type=Application
 Version=1.5
@@ -7,6 +10,7 @@ Comment=Rotate the WARP egress IP and exclude apps and plugins from WARP
 Exec=omarchy-shell omarchy-iprotate toggle
 Icon=omarchy-iprotate
 Terminal=false
+NoDisplay=true
 Categories=Network;
 Keywords=WARP;Cloudflare;IP;IPv6;Omarchy;
 StartupNotify=false

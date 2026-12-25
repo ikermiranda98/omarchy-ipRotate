@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Install, update or remove ipRotate for Omarchy and its app-launcher entry.
+# Install, update or remove ipRotate for Omarchy. It lives only in the bar.
 #
 #   curl -fsSL https://raw.githubusercontent.com/ikermiranda98/omarchy-iprotate/main/install.sh | bash
-#   ./install.sh              install/update and add the launcher entry
-#   ./install.sh --uninstall  remove the plugin, launcher, system integration and overrides
+#   ./install.sh              install or update
+#   ./install.sh --uninstall  remove the plugin, system integration and overrides
 #   ./install.sh --purge      remove everything, including saved state and history
 #   ./install.sh --yes        do not ask before uninstalling
 #
-# Safe to run again: a git-managed plugin is updated, the .desktop file and
-# icon are rewritten, and the bar widget is enabled when needed.
+# Safe to run again: a git-managed plugin is updated, the
+# launcher entry of older versions is removed, and the bar widget is enabled
+# when needed.
 
 set -euo pipefail
 
@@ -29,7 +30,7 @@ for arg in "$@"; do
     --purge) UNINSTALL=1; PURGE=1 ;;
     --yes|-y) ASSUME_YES=1 ;;
     --help|-h)
-      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) printf 'install.sh: unknown option %s\n' "$arg" >&2; exit 2 ;;
