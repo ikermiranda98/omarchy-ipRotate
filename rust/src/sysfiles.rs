@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::config::{is_executable, Ctx};
+use crate::config::{is_executable, Ctx, Mode};
 use crate::sudoers::sudo_run;
 use crate::util::{
-    check_interrupt, copy_file_atomic, copy_times, fnv1a64, run_capture_secs, same_text_file,
-    write_file_atomic, Error, Res,
+    check_interrupt, copy_file_atomic, copy_times, fnv1a64, isatty, run_capture_secs,
+    same_text_file, write_file_atomic, Error, Res,
 };
 
 pub fn current_exe_path() -> PathBuf {
@@ -43,6 +43,65 @@ pub fn same_binary_file(path: &Path) -> bool {
         Ok(bytes) => fnv1a64(&bytes) == want_hash,
         Err(_) => false,
     }
+}
+
+fn root_owned_executable(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    is_executable(path)
+        && fs::metadata(path)
+            .map(|m| m.uid() == 0 && m.mode() & 0o022 == 0)
+            .unwrap_or(false)
+}
+
+/// Whether the root-owned copy of this program can be used as it is. After an
+/// update it stays one version behind until `--setup` runs with a password.
+/// It keeps doing its job meanwhile, so without a terminal to ask for that
+/// password an older copy must not block anything; the panel asks for the setup.
+pub fn system_binary_ok(ctx: &Ctx, path: &Path) -> bool {
+    same_binary_file(path)
+        || (ctx.cfg.mode != Mode::Setup && !isatty(0) && root_owned_executable(path))
+}
+
+/// What is left to do with `--setup`: nothing (""), all of it ("missing") or
+/// just replacing the copy of an older version ("update").
+#[derive(Default)]
+pub struct SetupCheck {
+    seen: Option<([(u64, u64, i64, i64); 2], &'static str)>,
+}
+
+impl SetupCheck {
+    pub fn state(&mut self, helper: &Path, system: &Path) -> &'static str {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| {
+            fs::metadata(p)
+                .map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+                .unwrap_or_default()
+        };
+        // Asked every few seconds: only read them when one has changed.
+        let ids = [id(helper), id(system)];
+        if let Some((seen, state)) = self.seen {
+            if seen == ids {
+                return state;
+            }
+        }
+        let state = if !is_executable(system) {
+            "missing"
+        } else if fs::read(helper).ok() != fs::read(system).ok() {
+            "update"
+        } else {
+            ""
+        };
+        self.seen = Some((ids, state));
+        state
+    }
+}
+
+/// Installs the root-owned copy unless the current one can be used.
+pub fn ensure_system_binary(ctx: &mut Ctx, path: &Path) -> Res<bool> {
+    if system_binary_ok(ctx, path) {
+        return Ok(false);
+    }
+    put_binary_system(ctx, path, 0o755)
 }
 
 pub fn ensure_trailing_newline(mut s: String) -> String {

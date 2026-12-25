@@ -2,7 +2,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const VERSION: &str = "1.2.1";
+pub const VERSION: &str = "1.2.2";
 pub const PLUGIN_ID: &str = "omarchy-iprotate";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

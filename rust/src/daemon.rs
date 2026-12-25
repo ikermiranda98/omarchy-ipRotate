@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::env;
 use std::ffi::CString;
 use std::fs;
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
+use crate::bypass::{launcher_state, LauncherState};
 use crate::config::{which, Ctx, VERSION};
 use crate::util::{
     clean_browser, clean_icon, clean_text, now_epoch, run_capture, valid_app_id, valid_plugin_id,
@@ -19,6 +20,10 @@ const FAST_BACKGROUND: f64 = 8.0;
 const FAST_FOREGROUND: f64 = 3.0;
 const ROTATING_POLL: f64 = 0.3;
 const ACTION_TIMEOUT: u64 = 240;
+/// An excluded app must be missing this long to count as uninstalled: an
+/// update can take its launcher away for a moment.
+const UNINSTALLED_AFTER: Duration = Duration::from_secs(60);
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 const MAX_APPS: usize = 500;
 const MAX_TEXT: usize = 160;
 const MAX_DETAIL: usize = 360;
@@ -103,6 +108,9 @@ struct Runner {
     last_sites: String,
     icons: crate::site_icons::IconFetcher,
     foreground: bool,
+    setup: crate::sysfiles::SetupCheck,
+    missing_since: HashMap<String, Instant>,
+    failed_at: HashMap<String, Instant>,
 }
 
 impl Runner {
@@ -114,6 +122,9 @@ impl Runner {
             last_sites: String::new(),
             icons: Default::default(),
             foreground: false,
+            setup: Default::default(),
+            missing_since: HashMap::new(),
+            failed_at: HashMap::new(),
         }
     }
 
@@ -205,6 +216,113 @@ impl Runner {
         }
     }
 
+    /// What is left of the installation, see `SetupCheck`.
+    fn setup_state(&mut self) -> &'static str {
+        match self.find_script() {
+            Some(helper) => self
+                .setup
+                .state(Path::new(&helper), &self.ctx.cfg.watchdog_bin),
+            None => "",
+        }
+    }
+
+    /// Opens a terminal with the setup, which asks for the password there.
+    fn open_setup(&mut self) {
+        let helper = match self.find_script() {
+            Some(h) => h,
+            None => return self.set_error("script-not-found"),
+        };
+        let line = format!("'{}' --setup", helper.replace('\'', "'\\''"));
+        let floating = "omarchy-launch-floating-terminal-with-presentation";
+        let hold = format!("{}; read -rp 'Enter: ' _", line);
+        let options: [(&str, Vec<&str>); 5] = [
+            (floating, vec![&line]),
+            ("xdg-terminal-exec", vec!["bash", "-c", &hold]),
+            ("foot", vec!["-e", "bash", "-c", &hold]),
+            ("alacritty", vec!["-e", "bash", "-c", &hold]),
+            ("ghostty", vec!["-e", "bash", "-c", &hold]),
+        ];
+        for (program, args) in options {
+            if which(program).is_none() {
+                continue;
+            }
+            let child = std::process::Command::new(program)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if let Ok(mut child) = child {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return;
+            }
+        }
+        emit_event("action-result", &[
+            ("action", jstr("setup")),
+            ("target", jstr("")),
+            ("error", jstr("failed")),
+        ]);
+    }
+
+    /// Keeps exclusions true to what is installed: wraps again a launcher that
+    /// the app or an update replaced, moving the app if it is already open,
+    /// and forgets apps and plugins that were uninstalled.
+    fn reconcile_apps(&mut self) {
+        if self.rotating_active() {
+            return;
+        }
+        let apps = crate::history::apps_excluded_list(&self.ctx);
+        let plugins = crate::history::plugin_state_list(&self.ctx);
+        let mut ids = apps.clone();
+        ids.extend(plugins.iter().cloned());
+        self.missing_since.retain(|id, _| ids.contains(id));
+        self.failed_at.retain(|id, _| ids.contains(id));
+        let mut changed = false;
+        for id in ids {
+            let plugin = !apps.contains(&id);
+            let state = if !plugin {
+                launcher_state(&self.ctx, &id)
+            } else if crate::plugins::plugin_dir_for_id(&self.ctx, &id).is_some() {
+                LauncherState::Ready
+            } else {
+                LauncherState::Gone
+            };
+            if state != LauncherState::Gone {
+                self.missing_since.remove(&id);
+            }
+            let flag = match state {
+                LauncherState::Ready => continue,
+                LauncherState::Replaced => "--exclude-app",
+                LauncherState::Gone => {
+                    let since = self.missing_since.entry(id.clone()).or_insert_with(Instant::now);
+                    if since.elapsed() < UNINSTALLED_AFTER
+                        || Path::new("/var/lib/pacman/db.lck").exists()
+                    {
+                        continue;
+                    }
+                    if plugin { "--include-plugin" } else { "--include-app" }
+                }
+            };
+            if self.failed_at.get(&id).is_some_and(|t| t.elapsed() < RETRY_AFTER) {
+                continue;
+            }
+            let done = self.run(&[flag.to_string(), id.clone()], ACTION_TIMEOUT);
+            if matches!(done, Ok(r) if r.success) {
+                self.failed_at.remove(&id);
+                changed = true;
+            } else {
+                self.failed_at.insert(id, Instant::now());
+            }
+        }
+        if changed {
+            if let Some(items) = self.fetch_apps() {
+                self.emit_apps(items);
+            }
+        }
+    }
+
     fn rotating_active(&self) -> bool {
         crate::history::rotating_active(&self.ctx)
     }
@@ -272,6 +390,7 @@ impl Runner {
         } else {
             data.insert("fast".to_string(), Value::Bool(false));
         }
+        data.insert("setup".to_string(), Value::String(self.setup_state().to_string()));
         self.prev_status = data.clone();
         self.clear_error();
         Some(Value::Object(data))
@@ -554,6 +673,7 @@ impl Runner {
     fn run_action(
         &mut self,
         action: &str,
+        target: &str,
         args: &[String],
         timeout_secs: u64,
         full_status: bool,
@@ -565,7 +685,11 @@ impl Runner {
                 ("action", jstr(action)),
             ],
         );
-        let _ = self.run(args, timeout_secs);
+        let error = match self.run(args, timeout_secs) {
+            Ok(r) if r.success => "",
+            Ok(r) if r.stderr.contains("ya hay otra instancia") => "busy",
+            _ => "failed",
+        };
         let apps = self.fetch_apps();
         let status = self.fetch_status(!full_status);
         if let Some(items) = apps {
@@ -574,6 +698,14 @@ impl Runner {
         if let Some(data) = status {
             self.emit_status(!full_status, data);
         }
+        emit_event(
+            "action-result",
+            &[
+                ("action", jstr(action)),
+                ("target", jstr(target)),
+                ("error", jstr(error)),
+            ],
+        );
         emit_event("busy", &[("active", "false".to_string())]);
     }
 
@@ -589,6 +721,7 @@ impl Runner {
                 self.foreground = false;
             }
             "refresh" => self.do_full(),
+            "setup" => self.open_setup(),
             "fast" => self.do_fast(),
             "apps" => {
                 if let Some(items) = self.fetch_apps() {
@@ -597,7 +730,7 @@ impl Runner {
             }
             "rotate" => {
                 let before = self.rotation_result();
-                self.run_action("rotate", &[], ACTION_TIMEOUT, true);
+                self.run_action("rotate", "", &[], ACTION_TIMEOUT, true);
                 if self.rotation_result() == before {
                     emit_event(
                         "rotation",
@@ -610,9 +743,9 @@ impl Runner {
             }
             "power" => {
                 if truthy(message.get("on")) {
-                    self.run_action("on", &["--on".to_string()], 120, true);
+                    self.run_action("on", "", &["--on".to_string()], 120, true);
                 } else {
-                    self.run_action("off", &["--off".to_string()], 120, true);
+                    self.run_action("off", "", &["--off".to_string()], 120, true);
                 }
             }
             "add-site" => {
@@ -644,7 +777,8 @@ impl Runner {
                     };
                     self.run_action(
                         "app",
-                        &[flag.to_string(), app_id],
+                        &app_id,
+                        &[flag.to_string(), app_id.clone()],
                         ACTION_TIMEOUT,
                         false,
                     );
@@ -662,7 +796,8 @@ impl Runner {
                     };
                     self.run_action(
                         "plugin",
-                        &[flag.to_string(), plugin_id],
+                        &plugin_id,
+                        &[flag.to_string(), plugin_id.clone()],
                         ACTION_TIMEOUT,
                         false,
                     );
@@ -864,6 +999,7 @@ pub fn run_daemon(ctx: Ctx) -> i32 {
                 );
                 if now_secs() >= next_fast {
                     runner.do_fast();
+                    runner.reconcile_apps();
                     interval = if runner.foreground {
                         FAST_FOREGROUND
                     } else {

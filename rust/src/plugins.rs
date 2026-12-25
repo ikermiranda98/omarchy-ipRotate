@@ -648,7 +648,8 @@ pub fn plugin_include(ctx: &mut Ctx, id: &str) -> Res<bool> {
         }
         remove_bypass_wrappers(ctx);
     } else if !bypass_master_on(ctx)? {
-        return Ok(false);
+        ctx.cfg
+            .say("aviso: no pude comprobar la exclusión de las demás apps");
     }
     if was_excluded || applied {
         let units_str = if touched.is_empty() {

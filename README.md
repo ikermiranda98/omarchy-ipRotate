@@ -10,7 +10,21 @@ Built with **Rust** (backend), **QML** (Omarchy bar widget) and **Shell**
 
 ## Releases
 
-- **v1.2.1 (current) — WebRTC leak fix and smoother rotation.** Stops listed
+- **v1.2.2 (current) — WARP-off site connections, self-healing exclusions and
+  setup notices.** Listed Chrome sites use the normal connection while WARP is
+  switched off, in every switch position; with WARP on they still fail closed
+  instead of using the normal address. The Chrome exclusion watcher reacts to
+  nftables changes, restoring excluded apps' access as soon as WARP rewrites
+  its firewall instead of waiting for the next poll. Excluding apps, plugins,
+  Chrome and sites keeps working after an update while the system copy is from
+  the previous version; the panel reports failed changes and offers a button
+  to finish setup in a terminal. Uninstalled apps and plugins drop out of the
+  excluded list without leaving launchers behind; launchers rewritten by their
+  app are excluded again and the newest one is kept when included. Process
+  detection matches only the program run, not arguments; the sudo rule drops
+  unused `ss -K` permissions and failing to turn WARP off is reported as an
+  error.
+- **v1.2.1 — WebRTC leak fix and smoother rotation.** Stops listed
   Chrome sites from opening direct WebRTC connections, waits for the new
   address or WARP coming up during rotation instead of failing, keeps
   connections opened with the new address from being closed at rotation end,
@@ -77,9 +91,9 @@ changes. A middle click asks for a new IP; any other click opens the panel:
   downloaded from the site itself, through WARP.
 
 Listed sites go through a loopback SOCKS5 proxy (`omarchy-iprotate-sites.service`,
-a user service) that only accepts listed domains and only leaves through WARP, so
-while Chrome is excluded they fail to load instead of using the normal address
-when WARP is off. Chrome is
+a user service) that only accepts listed domains. While WARP is on it only leaves
+through WARP, so they fail to load rather than use the normal address. With WARP
+switched off they use the normal connection, like the rest of Chrome. Chrome is
 pointed at it by the managed policy
 `/etc/opt/chrome/policies/managed/omarchy-iprotate-sites.json`. IPv4-only sites
 need the IPv4 block lifted.

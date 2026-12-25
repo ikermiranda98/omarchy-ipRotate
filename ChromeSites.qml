@@ -43,7 +43,6 @@ BorderSurface {
     && (sitesState === "rule-missing" && mode !== 0 || sitesState === "proxy-down")
   // Shown under the header in any position, folded or not.
   readonly property string notice: modeError !== "" ? modeError : broken ? t("sites.warnBroken") : ""
-  readonly property bool alert: sitesOff || broken
   // Pointing at another position previews what it does; the current one keeps
   // showing the real state.
   readonly property int previewMode: modeSwitch.hoveredPosition === shownMode ? -1 : modeSwitch.hoveredPosition
@@ -257,11 +256,11 @@ BorderSurface {
         text: root.previewMode >= 0 ? root.t("mode." + root.modes[root.previewMode])
           : root.broken ? root.t("sites.attention")
           : root.shownMode !== 1 ? root.t("mode." + root.modes[root.shownMode])
-          : root.sitesOff ? root.t("sites.warnOff")
+          : root.sitesOff ? root.t("sites.off")
           : root.sites.length === 0 ? root.t("sites.summaryNone")
           : root.sites.length === 1 ? root.t("sites.summaryOne").replace("%1", root.sites[0])
           : root.t("sites.summaryMany").replace("%1", root.sites.length)
-        color: root.alert && root.previewMode < 0 ? root.urgent : root.dim
+        color: root.broken && root.previewMode < 0 ? root.urgent : root.dim
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
         elide: Text.ElideRight

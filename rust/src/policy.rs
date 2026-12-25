@@ -1,15 +1,16 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::config::{command_exists, which, Ctx};
 use crate::sudoers::{sudo_nopasswd_can, sudo_run};
 use crate::sysfiles::{
-    put_binary_system, put_file, same_binary_file, systemctl_quiet, unit_up,
+    ensure_system_binary, put_file, system_binary_ok, systemctl_quiet, unit_up,
 };
 use crate::util::{
-    euid, run_capture_secs, same_text_file, sleep_ms, Error, Res,
+    check_interrupt, euid, run_capture_secs, same_text_file, sleep_ms, Error, Res,
 };
 use crate::warp::detect_iface;
 
@@ -38,7 +39,7 @@ pub fn watchdog_unit_content(ctx: &Ctx) -> String {
 pub fn policy_files_ok(ctx: &Ctx) -> bool {
     same_text_file(&ctx.cfg.nft_file, &nft_content(ctx))
         && same_text_file(&ctx.cfg.unit_dir.join(&ctx.cfg.nft_unit), &nft_unit_content(ctx))
-        && same_binary_file(&ctx.cfg.watchdog_bin)
+        && system_binary_ok(ctx, &ctx.cfg.watchdog_bin)
         && same_text_file(
             &ctx.cfg.unit_dir.join(&ctx.cfg.watchdog_unit),
             &watchdog_unit_content(ctx),
@@ -109,7 +110,7 @@ pub fn ensure_policy(ctx: &mut Ctx) -> Res<bool> {
         return Ok(false);
     }
     let wd_bin = ctx.cfg.watchdog_bin.clone();
-    let put = put_binary_system(ctx, &wd_bin, 0o755);
+    let put = ensure_system_binary(ctx, &wd_bin);
     if handle_put(ctx, put, "aviso: no pude instalar el watchdog")?.is_none() {
         return Ok(false);
     }
@@ -486,7 +487,7 @@ pub fn chrome_policy_files_ok(ctx: &Ctx) -> bool {
             &ctx.cfg.unit_dir.join(&ctx.cfg.chrome_bypass_unit),
             &chrome_nft_unit_content(ctx),
         )
-        && same_binary_file(&ctx.cfg.chrome_watch_bin)
+        && system_binary_ok(ctx, &ctx.cfg.chrome_watch_bin)
         && same_text_file(
             &ctx.cfg.unit_dir.join(&ctx.cfg.chrome_watch_unit),
             &chrome_watch_unit_content(ctx),
@@ -526,7 +527,7 @@ pub fn ensure_chrome_policy_files(ctx: &mut Ctx) -> Res<bool> {
         }
     }
     let watch_bin = ctx.cfg.chrome_watch_bin.clone();
-    if let Err(e) = put_binary_system(ctx, &watch_bin, 0o755) {
+    if let Err(e) = ensure_system_binary(ctx, &watch_bin) {
         ctx.put_changed = old_put;
         match e {
             Error::Interrupt(s) => return Err(Error::Interrupt(s)),
@@ -659,6 +660,22 @@ fn ensure_one_rule(ctx: &Ctx, chain: &str, comment: &str, rule: &[&str]) -> Res<
     Ok(())
 }
 
+/// Puts both rules in with one transaction, for a table WARP has just written.
+fn insert_chrome_rules(mark: &str) -> Res<bool> {
+    let rule = |chain: &str, key: &str, comment: &str| {
+        format!(
+            "insert rule inet cloudflare-warp {} {} mark {} accept comment \"{}\"",
+            chain, key, mark, comment
+        )
+    };
+    let both = format!(
+        "{}; {}",
+        rule("output", "meta", "chrome-bypass-output"),
+        rule("input", "ct", "chrome-bypass-input")
+    );
+    Ok(run_nft(&[both])?.success)
+}
+
 fn chrome_rules_ok() -> Res<bool> {
     let r = run_nft(&[
         "-a".to_string(),
@@ -687,6 +704,12 @@ pub fn sync_chrome_rules(ctx: &Ctx) -> Res<()> {
         return Ok(());
     }
     let mark = ctx.cfg.chrome_mark.as_str();
+    if rule_handles(ctx, "output", "chrome-bypass-output")?.is_empty()
+        && rule_handles(ctx, "input", "chrome-bypass-input")?.is_empty()
+        && insert_chrome_rules(mark)?
+    {
+        return Ok(());
+    }
     ensure_one_rule(ctx, "output", "chrome-bypass-output", &["meta", "mark", mark])?;
     ensure_one_rule(ctx, "input", "chrome-bypass-input", &["ct", "mark", mark])?;
     Ok(())
@@ -800,6 +823,63 @@ fn heal_chrome_table(ctx: &Ctx, state: &mut ChromeWatchHeal) -> Res<()> {
     Ok(())
 }
 
+/// Subscription to the kernel's nftables change notices.
+fn nft_changes() -> Option<OwnedFd> {
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            libc::NETLINK_NETFILTER,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+    let group = libc::NFNLGRP_NFTABLES as libc::c_int;
+    let ok = unsafe {
+        libc::bind(
+            fd.as_raw_fd(),
+            &addr as *const _ as *const libc::sockaddr,
+            std::mem::size_of_val(&addr) as libc::socklen_t,
+        ) == 0
+            && libc::setsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_NETLINK,
+                libc::NETLINK_ADD_MEMBERSHIP,
+                &group as *const _ as *const libc::c_void,
+                std::mem::size_of_val(&group) as libc::socklen_t,
+            ) == 0
+    };
+    ok.then_some(fd)
+}
+
+/// Waits for a change until `until`; false when the time is up.
+fn wait_nft_change(fd: &OwnedFd, until: Instant) -> Res<bool> {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let n = unsafe { libc::poll(&mut pfd, 1, left.as_millis() as libc::c_int + 1) };
+        check_interrupt()?;
+        if n <= 0 {
+            continue;
+        }
+        // Only the fact that something changed matters. A full buffer also
+        // reports an error once, and it means the same.
+        let mut buf = [0u8; 16384];
+        while unsafe {
+            libc::recv(fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0)
+        } > 0
+        {}
+        return Ok(true);
+    }
+}
+
 pub fn run_chrome_watch(ctx: &Ctx, op: ChromeWatchOp) -> Res<()> {
     match op {
         ChromeWatchOp::Sync => sync_chrome_rules(ctx),
@@ -811,10 +891,22 @@ pub fn run_chrome_watch(ctx: &Ctx, op: ChromeWatchOp) -> Res<()> {
                 bound_id: None,
                 last_start_attempt: None,
             };
+            // WARP rewrites its firewall every time it connects, and until our
+            // rules are back excluded apps are blocked. The kernel announces
+            // each change, so they return at once instead of on the next lap.
+            let changes = nft_changes();
             loop {
                 heal_chrome_table(ctx, &mut heal)?;
                 sync_chrome_rules(ctx)?;
-                sleep_ms(1000)?;
+                let lap = Instant::now() + Duration::from_secs(1);
+                match &changes {
+                    None => sleep_ms(1000)?,
+                    Some(fd) => {
+                        while wait_nft_change(fd, lap)? {
+                            sync_chrome_rules(ctx)?;
+                        }
+                    }
+                }
             }
         }
     }
@@ -843,5 +935,5 @@ pub fn duration_secs(secs: u64) -> Duration {
 }
 
 pub fn chrome_watch_bin_exists(ctx: &Ctx) -> bool {
-    same_binary_file(&ctx.cfg.chrome_watch_bin)
+    system_binary_ok(ctx, &ctx.cfg.chrome_watch_bin)
 }

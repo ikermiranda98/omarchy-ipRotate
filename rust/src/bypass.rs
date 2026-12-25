@@ -18,7 +18,7 @@ use crate::history::{
 };
 use crate::policy::{chrome_policy_files_ok, nft_chrome_table_state, nft_content, nft_unit_content};
 use crate::sysfiles::{
-    current_exe_path, put_binary_system, put_binary_user, put_file, same_binary_file,
+    current_exe_path, ensure_system_binary, put_binary_user, put_file, system_binary_ok,
     write_user_file, write_user_raw,
 };
 use crate::util::{
@@ -172,15 +172,22 @@ fn search_application_dirs(ctx: &Ctx) -> Vec<PathBuf> {
     dirs
 }
 
+/// The launcher as the app ships it. Some apps write their own on every start,
+/// so one that is not ours is newer than the saved copy.
 pub fn app_original_desktop_file(ctx: &Ctx, id: &str) -> Option<PathBuf> {
-    let backup = ctx.cfg.apps_backup_dir.join(format!("{}.orig", id));
-    if backup.is_file() {
-        return Some(backup);
-    }
     let user = ctx.cfg.apps_desktop_dir.join(id);
     if user.is_file() && !app_is_our_override(&user) {
         return Some(user);
     }
+    let backup = ctx.cfg.apps_backup_dir.join(format!("{}.orig", id));
+    if backup.is_file() {
+        return Some(backup);
+    }
+    installed_desktop_file(ctx, id)
+}
+
+/// The launcher installed for the whole system, by a package or Flatpak.
+fn installed_desktop_file(ctx: &Ctx, id: &str) -> Option<PathBuf> {
     for dir in search_application_dirs(ctx) {
         let cand = dir.join(id);
         if cand.is_file() {
@@ -195,6 +202,41 @@ pub fn app_original_desktop_file(ctx: &Ctx, id: &str) -> Option<PathBuf> {
         return Some(nix);
     }
     None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LauncherState {
+    Ready,
+    /// The app, or an update of it, replaced the launcher of an excluded app.
+    Replaced,
+    /// The app was uninstalled; at most our own launcher is left.
+    Gone,
+}
+
+/// State of the launcher of an excluded app (not Chrome).
+pub fn launcher_state(ctx: &Ctx, id: &str) -> LauncherState {
+    let user = ctx.cfg.apps_desktop_dir.join(id);
+    let ours = app_is_our_override(&user);
+    let backup = ctx.cfg.apps_backup_dir.join(format!("{}.orig", id));
+    if ours || !user.is_file() {
+        // Without a launcher of the user, only a saved copy we still replace
+        // or an installed one say that the app is there.
+        let saved = ours && backup.is_file();
+        if !saved && installed_desktop_file(ctx, id).is_none() {
+            return LauncherState::Gone;
+        }
+    }
+    let src = match app_original_desktop_file(ctx, id) {
+        Some(s) => s,
+        None => return LauncherState::Gone,
+    };
+    let family = chromium_browser_family_for_desktop(id, &src).unwrap_or("");
+    match desktop_wrap_content(ctx, &src, family) {
+        Some(want) if want.contains("\nExec=") && !same_text_file(&user, &want) => {
+            LauncherState::Replaced
+        }
+        _ => LauncherState::Ready,
+    }
 }
 
 fn copy_preserve(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -264,7 +306,7 @@ fn write_user_wrapper(ctx: &mut Ctx, path: &Path, content: &str) -> Res<()> {
 fn chrome_wrapper_ok(ctx: &Ctx) -> bool {
     let path = &ctx.cfg.chrome_wrapper;
     if wrapper_basename_matches(path, "chrome-warp-bypass") {
-        same_binary_file(path)
+        system_binary_ok(ctx, path)
     } else {
         let content = wrapper_script(&current_exe_path(), "--chrome-launch", false);
         same_text_file(path, &content) && is_executable(path)
@@ -307,7 +349,7 @@ pub fn ensure_chrome_wrapper(ctx: &mut Ctx) -> Res<bool> {
         return Ok(true);
     }
     if wrapper_basename_matches(&wrapper, "chrome-warp-bypass") {
-        match put_binary_system(ctx, &wrapper, 0o755) {
+        match ensure_system_binary(ctx, &wrapper) {
             Ok(_) => Ok(true),
             Err(Error::Interrupt(sig)) => Err(Error::Interrupt(sig)),
             Err(Error::Msg(e)) => {
@@ -431,7 +473,9 @@ fn restore_chrome_desktop_override(ctx: &mut Ctx, name: &str) -> Res<bool> {
     let user = ctx.cfg.chrome_desktop_dir.join(name);
     let backup_orig = ctx.cfg.apps_backup_dir.join(format!("{}.orig", name));
     let backup_none = ctx.cfg.apps_backup_dir.join(format!("{}.none", name));
-    if backup_orig.is_file() {
+    if !chrome_desktop_is_ours(ctx, &user) {
+        // Replaced or deleted since: what is there now is what counts.
+    } else if backup_orig.is_file() {
         if let Err(e) = write_user_raw(ctx, &user, &backup_orig, 0o644) {
             match e {
                 Error::Interrupt(s) => return Err(Error::Interrupt(s)),
@@ -443,7 +487,7 @@ fn restore_chrome_desktop_override(ctx: &mut Ctx, name: &str) -> Res<bool> {
             let _ = fs::remove_file(&user);
             ctx.user_file_changed = true;
         }
-    } else if chrome_desktop_is_ours(ctx, &user) {
+    } else {
         let _ = fs::remove_file(&user);
         ctx.user_file_changed = true;
     }
@@ -1030,16 +1074,14 @@ pub fn app_needles(ctx: &Ctx, id: &str) -> Option<(Vec<String>, String)> {
             None
         };
     }
-    match basename(&command) {
-        "sh" | "bash" | "dash" | "zsh" | "fish" | "node" | "bun"
-        | "perl" | "ruby" => {
-            return if !needles.is_empty() {
-                Some((needles, flatpak_id))
-            } else {
-                None
-            };
-        }
-        _ => {}
+    if is_interpreter(&command) {
+        // Its name says nothing about the app: it would match every program
+        // that runs on it.
+        return if !needles.is_empty() {
+            Some((needles, flatpak_id))
+        } else {
+            None
+        };
     }
     if let Some(resolved) = resolve_command_path(&command) {
         app_needle_add(&mut needles, &resolved);
@@ -1049,6 +1091,45 @@ pub fn app_needles(ctx: &Ctx, id: &str) -> Option<(Vec<String>, String)> {
         None
     } else {
         Some((needles, flatpak_id))
+    }
+}
+
+/// Programs that run other programs, so the one that matters is an argument.
+fn is_interpreter(command: &str) -> bool {
+    let name = basename(command);
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    matches!(
+        name,
+        "sh" | "bash" | "dash" | "zsh" | "fish" | "node" | "bun" | "deno" | "perl" | "ruby"
+            | "python" | "java" | "electron" | "gjs" | "mono" | "dotnet" | "wine" | "wine64"
+            | "wine64-preloader" | "wine-preloader" | "lua" | "php"
+    )
+}
+
+/// Whether a command line runs one of the programs in `needles`. Arguments
+/// only count for interpreters, and then only the program they run: `vim code`
+/// is not the app `code`, but `python3 /usr/bin/code` is.
+fn args_run_program(exe: &str, args: &[String], needles: &[&str]) -> bool {
+    let same = |arg: &str| {
+        needles
+            .iter()
+            .any(|n| arg == *n || basename(arg) == basename(n))
+    };
+    if args.first().is_some_and(|a| same(a)) {
+        return true;
+    }
+    if !is_interpreter(exe) {
+        return false;
+    }
+    match args.iter().skip(1).find(|a| !a.starts_with('-')) {
+        Some(program) => {
+            same(program)
+                || program
+                    .strip_suffix(".jar")
+                    .or_else(|| program.strip_suffix(".py"))
+                    .is_some_and(same)
+        }
+        None => false,
     }
 }
 
@@ -1104,17 +1185,12 @@ fn pid_matches_app(needles: &[String], flatpak_id: &str, pid: &str) -> bool {
     if exe.is_empty() {
         return false;
     }
-    for arg in args.iter().take(4) {
-        for needle in needles {
-            if needle.is_empty() || needle == flatpak_id {
-                continue;
-            }
-            if arg == needle || basename(arg) == basename(needle) {
-                return true;
-            }
-        }
-    }
-    false
+    let programs: Vec<&str> = needles
+        .iter()
+        .map(|n| n.as_str())
+        .filter(|n| !n.is_empty() && *n != flatpak_id)
+        .collect();
+    args_run_program(&exe, &args, &programs)
 }
 
 fn sanitize_unit_part(id: &str) -> String {
@@ -1455,7 +1531,9 @@ pub fn restore_app_desktop_original(ctx: &mut Ctx, id: &str) -> Res<bool> {
     let user = ctx.cfg.apps_desktop_dir.join(id);
     let backup_orig = ctx.cfg.apps_backup_dir.join(format!("{}.orig", id));
     let backup_none = ctx.cfg.apps_backup_dir.join(format!("{}.none", id));
-    if backup_orig.is_file() {
+    if !app_is_our_override(&user) {
+        // Replaced or deleted since: what is there now is what counts.
+    } else if backup_orig.is_file() {
         if let Err(e) = write_user_raw(ctx, &user, &backup_orig, 0o644) {
             match e {
                 Error::Interrupt(s) => return Err(Error::Interrupt(s)),
@@ -1467,7 +1545,7 @@ pub fn restore_app_desktop_original(ctx: &mut Ctx, id: &str) -> Res<bool> {
             let _ = fs::remove_file(&user);
             ctx.user_file_changed = true;
         }
-    } else if app_is_our_override(&user) {
+    } else {
         let _ = fs::remove_file(&user);
         ctx.user_file_changed = true;
     }
@@ -1518,18 +1596,15 @@ pub fn app_exclude(ctx: &mut Ctx, id: &str) -> Res<bool> {
     let user = ctx.cfg.apps_desktop_dir.join(id);
     let backup_orig = ctx.cfg.apps_backup_dir.join(format!("{}.orig", id));
     let backup_none = ctx.cfg.apps_backup_dir.join(format!("{}.none", id));
-    if !backup_orig.is_file() && !backup_none.is_file() {
-        if user.is_file() {
-            if app_is_our_override(&user) {
-                let _ = fs::write(&backup_none, b"");
-            } else if copy_preserve(&user, &backup_orig).is_err() {
-                ctx.cfg
-                    .say(&format!("error: no pude guardar {}", user.display()));
-                return Ok(false);
-            }
-        } else {
-            let _ = fs::write(&backup_none, b"");
+    if user.is_file() && !app_is_our_override(&user) {
+        if copy_preserve(&user, &backup_orig).is_err() {
+            ctx.cfg
+                .say(&format!("error: no pude guardar {}", user.display()));
+            return Ok(false);
         }
+        let _ = fs::remove_file(&backup_none);
+    } else if !backup_orig.is_file() && !backup_none.is_file() {
+        let _ = fs::write(&backup_none, b"");
     }
     let family = chromium_browser_family_for_desktop(id, &src).unwrap_or("");
     let wrapped = match desktop_wrap_content(ctx, &src, family) {
@@ -1608,7 +1683,9 @@ pub fn app_include(ctx: &mut Ctx, id: &str) -> Res<bool> {
         }
         remove_bypass_wrappers(ctx);
     } else if !bypass_master_on(ctx)? {
-        return Ok(false);
+        // This app is already back in WARP; only the others are affected.
+        ctx.cfg
+            .say("aviso: no pude comprobar la exclusión de las demás apps");
     }
     if was_excluded || ctx.app_restored {
         log_event(
@@ -1670,6 +1747,9 @@ pub fn chrome_bypass_on(ctx: &mut Ctx) -> Res<bool> {
         return Ok(false);
     }
     if !bypass_master_on(ctx)? {
+        if saved != "on" {
+            let _ = chrome_restore_launcher(ctx)?;
+        }
         return Ok(false);
     }
     let mut need_restart = ctx.bypass_master_applied;
@@ -1719,7 +1799,9 @@ pub fn chrome_bypass_off(ctx: &mut Ctx) -> Res<bool> {
     }
     if bypass_desired_on(ctx) {
         if !bypass_master_on(ctx)? {
-            return Ok(false);
+            // Chrome is already back in WARP; only the others are affected.
+            ctx.cfg
+                .say("aviso: no pude comprobar la exclusión de las demás apps");
         }
     } else {
         if !bypass_master_off(ctx)? {
@@ -1831,7 +1913,80 @@ pub fn valid_ip6_value(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::cgroup_in_slice;
+    use super::*;
+
+    fn test_ctx(name: &str) -> (Ctx, PathBuf) {
+        let base = std::env::temp_dir().join(format!("iprotate-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let mut cfg = crate::config::Config::from_args(&["--daemon".to_string()]).unwrap();
+        cfg.apps_desktop_dir = base.join("user");
+        cfg.apps_backup_dir = base.join("backup");
+        cfg.data_dirs = vec![base.join("system")];
+        cfg.apps_wrapper = base.join("bin/warp-bypass-launch");
+        for dir in ["user", "backup", "system/applications"] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        (Ctx::new(cfg), base)
+    }
+
+    const ID: &str = "iprotate-test-app.desktop";
+
+    fn wrap(ctx: &Ctx) {
+        let src = app_original_desktop_file(ctx, ID).unwrap();
+        let text = desktop_wrap_content(ctx, &src, "").unwrap();
+        fs::write(ctx.cfg.apps_desktop_dir.join(ID), text).unwrap();
+    }
+
+    #[test]
+    fn an_uninstalled_app_leaves_nothing_behind() {
+        let (mut ctx, base) = test_ctx("gone");
+        let system = base.join("system/applications").join(ID);
+        fs::write(&system, "[Desktop Entry]\nExec=foo\n").unwrap();
+        fs::write(ctx.cfg.apps_backup_dir.join(format!("{}.none", ID)), "").unwrap();
+        wrap(&ctx);
+        assert_eq!(launcher_state(&ctx, ID), LauncherState::Ready);
+        fs::write(&system, "[Desktop Entry]\nExec=foo --new\n").unwrap();
+        assert_eq!(launcher_state(&ctx, ID), LauncherState::Replaced);
+        fs::remove_file(&system).unwrap();
+        assert_eq!(launcher_state(&ctx, ID), LauncherState::Gone);
+        assert!(restore_app_desktop_original(&mut ctx, ID).unwrap());
+        assert!(!ctx.cfg.apps_desktop_dir.join(ID).exists());
+        assert_eq!(fs::read_dir(&ctx.cfg.apps_backup_dir).unwrap().count(), 0);
+        assert_eq!(launcher_state(&ctx, ID), LauncherState::Gone);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_launcher_rewritten_by_its_app_wins_over_the_saved_copy() {
+        let (mut ctx, base) = test_ctx("rewritten");
+        let user = ctx.cfg.apps_desktop_dir.join(ID);
+        let saved = ctx.cfg.apps_backup_dir.join(format!("{}.orig", ID));
+        fs::write(&saved, "[Desktop Entry]\nExec=old\n").unwrap();
+        wrap(&ctx);
+        assert_eq!(launcher_state(&ctx, ID), LauncherState::Ready);
+        fs::write(&user, "[Desktop Entry]\nExec=new\n").unwrap();
+        assert_eq!(launcher_state(&ctx, ID), LauncherState::Replaced);
+        assert_eq!(app_original_desktop_file(&ctx, ID).unwrap(), user);
+        assert!(restore_app_desktop_original(&mut ctx, ID).unwrap());
+        assert!(fs::read_to_string(&user).unwrap().contains("Exec=new"));
+        assert!(!saved.exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn only_the_program_being_run_matches() {
+        let args = |line: &str| -> Vec<String> { line.split(' ').map(String::from).collect() };
+        let run = |exe: &str, line: &str| args_run_program(exe, &args(line), &["/usr/bin/code"]);
+        assert!(run("/usr/lib/code/electron", "/usr/bin/code --x"));
+        assert!(run("/usr/bin/python3.14", "/usr/bin/python3 -O /usr/bin/code"));
+        assert!(run("/usr/lib/jvm/bin/java", "java -jar /opt/x/code.jar"));
+        assert!(!run("/usr/bin/vim", "vim code"));
+        assert!(!run("/usr/bin/bash", "bash build.sh code"));
+        assert!(is_interpreter("/usr/lib/electron37/electron"));
+        assert!(is_interpreter("electron37"));
+        assert!(!is_interpreter("/usr/bin/claude-desktop"));
+    }
+
 
     #[test]
     fn detects_the_bypass_slice() {

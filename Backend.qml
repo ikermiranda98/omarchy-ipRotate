@@ -29,6 +29,11 @@ Item {
   property var siteIcons: ({})
 
   property string error: ""
+  // Last change that failed, until the next one: which one, on what, and why
+  // ("busy" or "failed").
+  property var failure: null
+  // A change was refused because the installation is not finished.
+  property bool setupAsked: false
 
   signal rotationFinished(bool ok)
   signal siteResult(string action, string site, string error)
@@ -45,6 +50,8 @@ Item {
   }
 
   function refreshFull() { send({ "cmd": "refresh" }) }
+  // Opens a terminal, where the password is asked.
+  function setup() { root.failure = null; root.setupAsked = false; send({ "cmd": "setup" }) }
   function rotate() { send({ "cmd": "rotate" }) }
   function power(on) { send({ "cmd": "power", "on": !!on }) }
   function setAppExcluded(id, excluded) {
@@ -96,11 +103,19 @@ Item {
       root.sitesState = message.data ? String(message.data.state || "") : ""
       return
     case "site-result":
+      if (message.error === "sites-needs-setup")
+        root.setupAsked = true
       root.siteResult(String(message.action || ""), String(message.site || ""), String(message.error || ""))
       return
     case "busy":
       root.busy = !!message.active
       root.busyAction = root.busy ? String(message.action || "") : ""
+      if (root.busy)
+        root.failure = null
+      return
+    case "action-result":
+      root.failure = message.error ? { "action": String(message.action || ""),
+        "target": String(message.target || ""), "error": String(message.error) } : null
       return
     case "rotating":
       root.rotating = !!message.active

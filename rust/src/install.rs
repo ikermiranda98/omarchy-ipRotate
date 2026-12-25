@@ -868,10 +868,9 @@ fn cleanup_restored_files(ctx: &Ctx) -> bool {
                         continue;
                     }
                     let dst = apps.join(id);
-                    let create_ok = fs::create_dir_all(&apps).is_ok();
-                    let copied = create_ok
-                        && fs::copy(&f, &dst).is_ok()
-                        && path_present(&dst);
+                    // A launcher that is not ours is newer than the copy.
+                    let copied = !crate::bypass::app_is_our_override(&dst)
+                        || (fs::copy(&f, &dst).is_ok() && path_present(&dst));
                     if copied {
                         if fs::remove_file(&f).is_err() {
                             rc = false;
@@ -885,12 +884,11 @@ fn cleanup_restored_files(ctx: &Ctx) -> bool {
                         continue;
                     }
                     let dst = apps.join(id);
-                    if path_present(&dst) {
-                        if fs::remove_file(&dst).is_err() || path_present(&dst) {
-                            rc = false;
-                        }
+                    let ours = || crate::bypass::app_is_our_override(&dst);
+                    if ours() && fs::remove_file(&dst).is_err() {
+                        rc = false;
                     }
-                    if !path_present(&dst) {
+                    if !ours() {
                         if fs::remove_file(&f).is_err() || path_present(&f) {
                             rc = false;
                         }

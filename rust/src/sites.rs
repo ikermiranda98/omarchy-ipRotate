@@ -4,8 +4,9 @@
 //! Chrome gets a managed PAC rule that sends only the listed domains to a
 //! small SOCKS5 proxy on loopback. The proxy runs as a user service outside
 //! `chromebypass.slice` and binds every connection to the WARP interface, so
-//! a listed site fails to load rather than leaking the real address when WARP
-//! is off. While an address is being changed, new requests wait for it.
+//! with WARP on a listed site fails to load rather than leaking the real
+//! address. While an address is being changed, new requests wait for it. With
+//! WARP switched off, listed sites load like any other.
 //!
 //! WebRTC does not follow the proxy, so the same rule keeps it from opening
 //! direct connections in the listed sites.
@@ -25,7 +26,7 @@ use serde_json::{json, Value};
 
 use crate::config::{command_exists, is_executable, Config, Ctx};
 use crate::sudoers::sudo_can;
-use crate::sysfiles::{put_binary_system, same_binary_file, write_user_file};
+use crate::sysfiles::{ensure_system_binary, same_binary_file, write_user_file};
 use crate::util::{
     app_err, euid, isatty, run_capture_secs, same_text_file, write_file_atomic, Error, Res,
 };
@@ -453,16 +454,18 @@ fn apply(ctx: &mut Ctx, sites: &[String]) -> Res<()> {
         return Ok(());
     }
     let bin = ctx.cfg.watchdog_bin.clone();
-    let mut fresh = false;
-    if !same_binary_file(&bin) {
-        fresh = match put_binary_system(ctx, &bin, 0o755) {
-            Ok(changed) => changed,
-            Err(Error::Interrupt(s)) => return Err(Error::Interrupt(s)),
-            Err(Error::Msg(_)) => return app_err("sites-needs-setup"),
-        };
-    }
+    let fresh = match ensure_system_binary(ctx, &bin) {
+        Ok(changed) => changed,
+        Err(Error::Interrupt(s)) => return Err(Error::Interrupt(s)),
+        Err(Error::Msg(_)) => return app_err("sites-needs-setup"),
+    };
     if !start_proxy(ctx, fresh)? {
-        return app_err("sites-proxy-failed");
+        // A copy from before an update may not have the proxy at all.
+        return app_err(if same_binary_file(&bin) {
+            "sites-proxy-failed"
+        } else {
+            "sites-needs-setup"
+        });
     }
     if !write_policy(ctx, sites)? {
         return app_err("sites-needs-setup");
@@ -743,7 +746,6 @@ fn open_remote(ctx: &Ctx, host: &str, port: u16) -> Option<(TcpStream, Epoch)> {
         let iface = warp_iface(&ctx.cfg.warp_if);
         let iface_up = || Path::new("/sys/class/net").join(&iface).exists();
         let direct = direct_allowed(
-            chrome_included(&ctx.cfg),
             iface_up(),
             crate::history::rotating_active(ctx),
             warp_service_off,
@@ -831,33 +833,25 @@ fn egress_epoch(cfg: &Config) -> Epoch {
         "/sys/class/net/{}/ifindex",
         warp_iface(&cfg.warp_if)
     ))
-    // Without WARP, connections may be direct while Chrome is not excluded, so
-    // excluding it must close them too.
-    .unwrap_or_else(|_| format!("none {}", chrome_included(cfg)));
+    // Without WARP connections are direct; they are closed once it comes up.
+    .unwrap_or_else(|_| "none".to_string());
     (fs::read_to_string(&cfg.last_file).unwrap_or_default(), index)
 }
 
-/// Chrome is known to be in its normal position (not excluded). Anything
-/// unclear counts as excluded.
-fn chrome_included(cfg: &Config) -> bool {
-    fs::read_to_string(&cfg.chrome_state_file)
-        .map(|t| t.trim() == "off")
-        .unwrap_or(false)
-}
-
-/// systemd itself says WARP is stopped. Failing to ask is not an answer.
+/// systemd itself says WARP is stopped. A crash ("failed") or not being able to
+/// ask is not the user switching it off.
 fn warp_service_off() -> bool {
     let args = ["is-active".to_string(), "warp-svc".to_string()];
     crate::util::run_capture_secs("systemctl", &args, 5, &[])
-        .map(|r| matches!(r.stdout.trim(), "inactive" | "failed"))
+        .map(|r| r.stdout.trim() == "inactive")
         .unwrap_or(false)
 }
 
-/// Not excluded and WARP switched off: Chrome behaves like any other app and
-/// uses the normal connection. A tunnel that is merely down (rotating,
-/// reconnecting) does not count: listed sites wait for it.
-fn direct_allowed(included: bool, iface_up: bool, rotating: bool, service_off: impl Fn() -> bool) -> bool {
-    included && !iface_up && !rotating && service_off()
+/// With WARP switched off, Chrome is a normal browser and listed sites use the
+/// normal connection too. A tunnel that is merely down (rotating, reconnecting,
+/// crashed) does not count: listed sites wait for it.
+fn direct_allowed(iface_up: bool, rotating: bool, service_off: impl Fn() -> bool) -> bool {
+    !iface_up && !rotating && service_off()
 }
 
 pub fn run_site_proxy(ctx: &Ctx) -> Res<()> {
@@ -928,12 +922,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn goes_direct_only_when_warp_is_off_and_chrome_is_not_excluded() {
-        assert!(direct_allowed(true, false, false, || true));
-        assert!(!direct_allowed(false, false, false, || true));
-        assert!(!direct_allowed(true, true, false, || true));
-        assert!(!direct_allowed(true, false, true, || true));
-        assert!(!direct_allowed(true, false, false, || false));
+    fn goes_direct_only_when_warp_is_off() {
+        assert!(direct_allowed(false, false, || true));
+        assert!(!direct_allowed(true, false, || true));
+        assert!(!direct_allowed(false, true, || true));
+        assert!(!direct_allowed(false, false, || false));
     }
 
     #[test]

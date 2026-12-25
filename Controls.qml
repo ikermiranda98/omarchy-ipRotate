@@ -35,6 +35,22 @@ Item {
   readonly property var allApps: (backend && backend.apps) ? backend.apps : []
   readonly property bool appsLoaded: backend ? !!backend.appsLoaded : false
 
+  readonly property string setupState: String(status.setup || "")
+    || (backend && backend.setupAsked ? "missing" : "")
+  readonly property string failureText: {
+    var failure = backend && backend.failure ? backend.failure : null
+    // The status card already tells when a new IP fails.
+    if (!failure || failure.action === "rotate")
+      return ""
+    if (failure.error === "busy")
+      return strings.t("error.busy")
+    var name = failure.target
+    for (var i = 0; i < root.allApps.length; i++)
+      if (root.allApps[i].id === failure.target)
+        name = String(root.allApps[i].name || name)
+    return strings.t("error." + failure.action).replace("%1", name)
+  }
+
   readonly property color fg: Commons.Color.popups.text
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: Commons.Color.urgent
@@ -70,6 +86,8 @@ Item {
   }
 
   function resetSearch() {
+    if (root.backend)
+      root.backend.failure = null
     appList.reset()
   }
 
@@ -137,6 +155,29 @@ Item {
         tone: root.positive
         onPowerRequested: function(on) { if (root.backend) root.backend.power(on) }
         onRotateRequested: if (root.backend) root.backend.rotate()
+      }
+
+      LinkRow {
+        visible: root.setupState !== ""
+        width: parent.width
+        glyph: "󰚰"
+        text: strings.t(root.setupState === "missing" ? "setup.missing" : "setup.update")
+        actionText: strings.t("setup.action")
+        foreground: root.fg
+        accent: root.accent
+        enabled: !root.busy && !root.rotateBusy
+        onActivated: if (root.backend) root.backend.setup()
+      }
+
+      Text {
+        visible: root.failureText !== ""
+        width: parent.width
+        textFormat: Text.PlainText
+        text: root.failureText
+        color: root.urgent
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+        wrapMode: Text.WordWrap
       }
 
       AppList {

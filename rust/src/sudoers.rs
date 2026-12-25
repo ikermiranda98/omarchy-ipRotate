@@ -199,8 +199,6 @@ pub fn sudoers_cmds(ctx: &Ctx) -> Vec<String> {
             "/usr/bin/ip link set dev {} mtu {}",
             ctx.cfg.warp_if, ctx.cfg.warp_mtu
         ),
-        "/usr/bin/ss -K -t state established ( dport = :443 )".to_string(),
-        "/usr/bin/ss -K -t ( sport = :[0-9]* )".to_string(),
         format!(
             "/usr/bin/cp -a {} {}/reg.json.bak",
             ctx.cfg.reg_file.display(),
@@ -337,6 +335,16 @@ pub fn rule_works(ctx: &Ctx) -> bool {
     true
 }
 
+/// The installed rule allows what is needed and nothing older versions used
+/// and this one does not.
+pub fn rule_current(ctx: &Ctx) -> bool {
+    rule_works(ctx)
+        && (euid() == 0
+            || run_capture_secs("sudo", &["-n".into(), "-l".into()], 10, &[])
+                .map(|r| !r.stdout.contains("/usr/bin/ss -K"))
+                .unwrap_or(false))
+}
+
 pub fn check_rule(ctx: &mut Ctx) -> Res<()> {
     if !ctx.cfg.auto_sudoers || euid() == 0 || !isatty(0) {
         return Ok(());
@@ -348,7 +356,7 @@ pub fn check_rule(ctx: &mut Ctx) -> Res<()> {
         return Ok(());
     }
     let _ = fs::create_dir_all(&ctx.cfg.state_dir);
-    if rule_works(ctx) {
+    if rule_current(ctx) {
         write_rule_sum(ctx);
     } else {
         ctx.need_rule = true;
@@ -508,7 +516,7 @@ pub fn sudo_prime(ctx: &mut Ctx) -> Res<()> {
         | Mode::PluginOff
         | Mode::PluginToggle => !chrome_system_ok(ctx),
         Mode::SiteAdd | Mode::SiteRemove | Mode::SitesResume => {
-            !crate::sysfiles::same_binary_file(&ctx.cfg.watchdog_bin)
+            !crate::sysfiles::system_binary_ok(ctx, &ctx.cfg.watchdog_bin)
         }
         Mode::On => !crate::policy::policy_files_ok(ctx),
         Mode::Rotate => {
@@ -542,7 +550,7 @@ pub fn sudo_prime(ctx: &mut Ctx) -> Res<()> {
         return Ok(());
     }
     ctx.cfg
-        .say("omarchy-iprotate necesita sudo (bloqueo IPv4, MTU y cortar conexiones viejas):");
+        .say("omarchy-iprotate necesita sudo (bloqueo IPv4, MTU y servicios del sistema):");
     let r = run_inherit("sudo", &["-v".into()], None, &[])?;
     if !r.success {
         ctx.cfg.say("aviso: sin sudo; sigo con lo que se pueda hacer sin él");

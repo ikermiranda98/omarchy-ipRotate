@@ -385,7 +385,7 @@ fn run_cli(ctx: &mut Ctx) -> Res<i32> {
                     true,
                 );
             }
-            if sudoers::rule_works(ctx) {
+            if sudoers::rule_current(ctx) {
                 sudoers::write_rule_sum(ctx);
                 let _ = fs::remove_file(&ctx.cfg.rule_off_file);
                 ctx.cfg.say("regla sudo ya instalada");
@@ -612,7 +612,7 @@ fn run_cli(ctx: &mut Ctx) -> Res<i32> {
                 true,
             )?;
             if !ok {
-                ctx.cfg.say("aviso: no pude parar warp-svc");
+                return Err(Error::Msg("no pude parar warp-svc".to_string()));
             }
             log_event(ctx, "off", "");
             ctx.cfg
