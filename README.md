@@ -23,9 +23,7 @@ Built with **Rust** (backend), **QML** (Omarchy bar widget) and **Shell**
   app are excluded again and the newest one is kept when included. Process
   detection matches only the program run, not arguments; the sudo rule drops
   unused `ss -K` permissions and failing to turn WARP off is reported as an
-  error. When Chrome is the only excluded app, it now appears in the excluded
-  list in the panel; the fix replaces fragile `chromeRow.visible` checks with a
-  dedicated `chromeListed` property that stays true while Chrome is present.
+  error. Chrome now shows in the excluded list when it is the only excluded app.
   ipRotate now lives only in the bar: the entry older versions added to
   the app launcher is no longer installed, and updating removes it.
 - **v1.2.1 — WebRTC leak fix and smoother rotation.** Stops listed
