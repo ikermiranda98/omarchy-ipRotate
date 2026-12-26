@@ -103,6 +103,11 @@ Column {
   readonly property var visibleApps: root.searchingApps ? root.filteredApps
     : root.excludedApps.filter(function(app) { return !root.isChrome(app.id) })
 
+  // Whether Chrome's row belongs in the list. The list must depend on this and
+  // not on chromeRow.visible, which stays false while the list itself is hidden:
+  // with Chrome as the only excluded app neither of them would ever show.
+  readonly property bool chromeListed: root.chromeApp !== null && !root.searchingApps
+
   function isChrome(id) {
     return id === "google-chrome.desktop" || id === "com.google.Chrome.desktop"
   }
@@ -441,7 +446,7 @@ Column {
     id: appsFlick
     width: parent.width
     height: visible ? Math.min(appsColumn.implicitHeight, Style.space(chromeRow.unfolded ? 360 : 212)) : 0
-    visible: root.appsLoaded && (root.visibleApps.length > 0 || chromeRow.visible)
+    visible: root.appsLoaded && (root.visibleApps.length > 0 || root.chromeListed)
     contentWidth: width
     contentHeight: appsColumn.implicitHeight
     clip: true
@@ -466,7 +471,7 @@ Column {
 
       ChromeSites {
         id: chromeRow
-        visible: root.chromeApp !== null && !root.searchingApps
+        visible: root.chromeListed
         width: parent.width
         backend: root.backend
         strings: root.strings
@@ -621,7 +626,7 @@ Column {
 
   Text {
     width: parent.width
-    visible: !root.appsLoaded || (root.visibleApps.length === 0 && !chromeRow.visible)
+    visible: !root.appsLoaded || (root.visibleApps.length === 0 && !root.chromeListed)
     horizontalAlignment: Text.AlignHCenter
     topPadding: Style.space(12)
     bottomPadding: Style.space(12)
